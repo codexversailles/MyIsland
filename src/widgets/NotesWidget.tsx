@@ -391,31 +391,27 @@ export function NotesWidget() {
   return (
     <div className="tool-view" onClick={(e) => e.stopPropagation()}>
       <div className="tool-header">
-        <label htmlFor="notes-search-input" className="field-label">
-          Notes
-        </label>
         <input
           id="notes-search-input"
           type="search"
           className="tool-search"
-          placeholder="Search"
+          placeholder="Search notes..."
+          aria-label="Search notes"
           value={search}
           onFocus={() => invoke("set_keyboard_focus", { enabled: true }).catch(() => {})}
           onBlur={() => invoke("set_keyboard_focus", { enabled: false }).catch(() => {})}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <div className="tool-actions">
-          <button
-            type="button"
-            className="island-button"
-            style={{ width: 26, height: 26, background: "var(--island-card)" }}
-            aria-label="New note"
-            title="New note"
-            onClick={createNewNote}
-          >
-            <Plus size={13} weight="bold" />
-          </button>
-        </div>
+        <button
+          type="button"
+          className="notes-new-btn"
+          aria-label="New note"
+          title="New note"
+          onClick={createNewNote}
+        >
+          <Plus size={12} weight="bold" />
+          <span>New</span>
+        </button>
       </div>
 
       {loading ? (
@@ -444,73 +440,41 @@ export function NotesWidget() {
           )}
         </div>
       ) : (
-      <div className="tool-scroll clip-gallery">
-        {notes.map((note) => {
-          const checkItems = note.lines.filter((l) => l.isCheck);
-          const doneCount = checkItems.filter((l) => l.checked).length;
-          const progressPct =
-            checkItems.length > 0 ? Math.round((doneCount / checkItems.length) * 100) : 0;
+        <div className="tool-scroll notes-index">
+          {notes.map((note) => {
+            const checkItems = note.lines.filter((l) => l.isCheck);
+            const doneCount = checkItems.filter((l) => l.checked).length;
+            const snippet = note.lines.find((l) => l.text.trim())?.text ?? "";
 
-          return (
-            <button
-              key={note.id}
-              type="button"
-              className="note-card"
-              onClick={() => setActiveNote(note)}
-            >
-              {note.pinned && (
-                <span className="clip-corner" aria-label="Pinned">
-                  <PushPin size={10} weight="fill" color="var(--island-muted)" />
-                </span>
-              )}
-              <div style={{ width: "100%" }}>
-                <div className="t-compact clip" style={{ paddingRight: note.pinned ? 12 : 0 }}>
-                  {note.title || "Untitled"}
-                </div>
-                <div style={{ marginTop: 3, display: "flex", flexDirection: "column", gap: 1 }}>
-                  {note.lines.slice(0, 2).map((line) => (
-                    <div
-                      key={line.id}
-                      className="t-body clip"
-                      style={{
-                        fontSize: 11,
-                        textDecoration: line.checked ? "line-through" : "none",
-                      }}
-                    >
-                      {line.text || "…"}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 4,
-                }}
+            return (
+              <button
+                key={note.id}
+                type="button"
+                className="notes-row"
+                onClick={() => setActiveNote(note)}
               >
-                {checkItems.length > 0 ? (
-                  <span
-                    className="note-progress"
-                    title={`${doneCount} of ${checkItems.length} done`}
-                  >
-                    <span
-                      className="note-progress-fill"
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  </span>
-                ) : (
-                  <span />
-                )}
-                <span className="t-time">{formatRelativeAge(note.updatedAt)}</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+                <div className="notes-row-main">
+                  <div className="notes-row-title-line">
+                    {note.pinned && (
+                      <PushPin size={10} weight="fill" color="var(--island-accent)" style={{ flexShrink: 0 }} />
+                    )}
+                    <span className="notes-row-title clip">{note.title || "Untitled"}</span>
+                  </div>
+                  {snippet && <span className="notes-row-snippet clip">{snippet}</span>}
+                </div>
+
+                <div className="notes-row-meta">
+                  {checkItems.length > 0 && (
+                    <span className="notes-check-pill tabular" title={`${doneCount} of ${checkItems.length} done`}>
+                      {doneCount}/{checkItems.length}
+                    </span>
+                  )}
+                  <span className="t-time tabular">{formatRelativeAge(note.updatedAt)}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {deletedUndoId && (

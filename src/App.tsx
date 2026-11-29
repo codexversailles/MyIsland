@@ -43,7 +43,24 @@ export function App() {
   const [isHovered, setIsHovered] = useState(false);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
   const [activeWidget, setActiveWidget] = useState<WidgetIndex>(0);
+  const [leavingWidget, setLeavingWidget] = useState<WidgetIndex | null>(null);
+  const [swapDir, setSwapDir] = useState<1 | -1>(1);
+  const swapTimerRef = useRef<number | null>(null);
   const [dock, setDock] = useState<DockPosition>({ edge: "top", offsetRatio: 500 });
+
+  const selectWidget = useCallback(
+    (next: WidgetIndex) => {
+      if (next === activeWidget) return;
+      setSwapDir(next > activeWidget ? 1 : -1);
+      setLeavingWidget(activeWidget);
+      setActiveWidget(next);
+      if (swapTimerRef.current) window.clearTimeout(swapTimerRef.current);
+      swapTimerRef.current = window.setTimeout(() => {
+        setLeavingWidget(null);
+      }, 360);
+    },
+    [activeWidget]
+  );
 
   const [media, setMedia] = useState<MediaSnapshot>(EMPTY_MEDIA_SNAPSHOT);
   const [focus, setFocus] = useState<FocusState>(INITIAL_FOCUS_STATE);
@@ -52,9 +69,13 @@ export function App() {
   const [showUnreadWhenIdle, setShowUnreadWhenIdle] = useState(true);
   const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatus>(EMPTY_GOOGLE_AUTH);
   const [agy, setAgy] = useState<AntigravitySnapshot>(EMPTY_ANTIGRAVITY_SNAPSHOT);
-  const [idleTimeText, setIdleTimeText] = useState(() =>
-    new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date())
-  );
+  const [idleTimeParts, setIdleTimeParts] = useState(() => {
+    const parts = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).formatToParts(new Date());
+    const h = parts.find((p) => p.type === "hour")?.value ?? "12";
+    const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+    const dp = parts.find((p) => p.type === "dayPeriod")?.value?.toUpperCase() ?? "";
+    return { digits: `${h}:${m}`, meridiem: dp };
+  });
 
   const toastTimerRef = useRef<number | null>(null);
 
@@ -112,10 +133,13 @@ export function App() {
 
   // Keep compact idle mini-clock fresh on minute boundaries
   useEffect(() => {
-    const updateClock = () =>
-      setIdleTimeText(
-        new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date())
-      );
+    const updateClock = () => {
+      const parts = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).formatToParts(new Date());
+      const h = parts.find((p) => p.type === "hour")?.value ?? "12";
+      const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+      const dp = parts.find((p) => p.type === "dayPeriod")?.value?.toUpperCase() ?? "";
+      setIdleTimeParts({ digits: `${h}:${m}`, meridiem: dp });
+    };
     updateClock();
     const id = window.setInterval(updateClock, 15000);
     return () => window.clearInterval(id);
@@ -265,7 +289,10 @@ export function App() {
   } else {
     compactInner = (
       <div className="idle-pill-row">
-        <span className="idle-time tabular">{idleTimeText}</span>
+        <span className="idle-time tabular">
+          {idleTimeParts.digits}
+          {idleTimeParts.meridiem && <span className="idle-meridiem">{idleTimeParts.meridiem}</span>}
+        </span>
         {agy.connected && (
           <span
             className="idle-dot"
@@ -283,83 +310,97 @@ export function App() {
     </div>
   ) : null;
 
-  let expandedInner = null;
-  switch (activeWidget) {
-    case 0:
-      expandedInner = <ClockWidget />;
-      break;
-    case 1:
-      expandedInner = (
-        <NowPlayingWidget
-          media={media}
-          focusRunning={focus.running}
-          onStopFocus={() =>
-            setFocus((p) => ({
-              ...p,
-              running: false,
-              paused: false,
-              noiseMenuOpen: false,
-            }))
-          }
-        />
-      );
-      break;
-    case 2:
-      expandedInner = (
-        <FocusWidget
-          state={focus}
-          onChange={setFocus}
-          mediaPlaying={media.hasSession && media.playing}
-          onPauseMedia={() => {
-            invoke("media_control", { action: "playPause", value: null }).catch(() => {});
-          }}
-        />
-      );
-      break;
-    case 3:
-      expandedInner = <NotesWidget />;
-      break;
-    case 4:
-      expandedInner = (
-        <InboxWidget
-          items={inboxItems}
-          onRefresh={refreshInbox}
-          showUnreadWhenIdle={showUnreadWhenIdle}
-          onToggleUnreadWhenIdle={() => setShowUnreadWhenIdle((v) => !v)}
-        />
-      );
-      break;
-    case 5:
-      expandedInner = <ClipboardWidget />;
-      break;
-    case 6:
-      expandedInner = <VolumeMixerWidget />;
-      break;
-    case 7:
-      expandedInner = <GmailWidget auth={googleAuth} onAuthChange={setGoogleAuth} />;
-      break;
-    case 8:
-      expandedInner = (
-        <CalendarWidget
-          auth={googleAuth}
-          onOpenConnect={() => setActiveWidget(7)}
-        />
-      );
-      break;
-    case 9:
-      expandedInner = (
-        <AntigravityWidget
-          state={agy}
-          googleAuth={googleAuth}
-          onOpenGmailConnect={() => setActiveWidget(7)}
-        />
-      );
-      break;
-  }
+  const renderWidget = (idx: WidgetIndex) => {
+    switch (idx) {
+      case 0:
+        return <ClockWidget />;
+      case 1:
+        return (
+          <NowPlayingWidget
+            media={media}
+            focusRunning={focus.running}
+            onStopFocus={() =>
+              setFocus((p) => ({
+                ...p,
+                running: false,
+                paused: false,
+                noiseMenuOpen: false,
+              }))
+            }
+          />
+        );
+      case 2:
+        return (
+          <FocusWidget
+            state={focus}
+            onChange={setFocus}
+            mediaPlaying={media.hasSession && media.playing}
+            onPauseMedia={() => {
+              invoke("media_control", { action: "playPause", value: null }).catch(() => {});
+            }}
+          />
+        );
+      case 3:
+        return <NotesWidget />;
+      case 4:
+        return (
+          <InboxWidget
+            items={inboxItems}
+            onRefresh={refreshInbox}
+            showUnreadWhenIdle={showUnreadWhenIdle}
+            onToggleUnreadWhenIdle={() => setShowUnreadWhenIdle((v) => !v)}
+          />
+        );
+      case 5:
+        return <ClipboardWidget />;
+      case 6:
+        return <VolumeMixerWidget />;
+      case 7:
+        return <GmailWidget auth={googleAuth} onAuthChange={setGoogleAuth} />;
+      case 8:
+        return (
+          <CalendarWidget
+            auth={googleAuth}
+            onOpenConnect={() => selectWidget(7)}
+          />
+        );
+      case 9:
+        return (
+          <AntigravityWidget
+            state={agy}
+            googleAuth={googleAuth}
+            onOpenGmailConnect={() => selectWidget(7)}
+          />
+        );
+    }
+  };
 
   const expandedContent = (
-    <div key={activeWidget} className={isExpanded ? "widget-mist-enter" : ""}>
-      {expandedInner}
+    <div
+      className="swap-stage"
+      style={{ ["--swap-dir" as string]: swapDir }}
+    >
+      {leavingWidget !== null && leavingWidget !== activeWidget && (
+        <div
+          key={`leave-${leavingWidget}-${activeWidget}`}
+          className="swap-item is-leaving"
+          aria-hidden="true"
+        >
+          {renderWidget(leavingWidget)}
+        </div>
+      )}
+      <div
+        key={`active-${activeWidget}`}
+        className={`swap-item ${
+          isExpanded
+            ? leavingWidget !== null
+              ? "is-entering widget-mist-enter"
+              : "widget-mist-enter"
+            : ""
+        }`.trim()}
+      >
+        {renderWidget(activeWidget)}
+      </div>
     </div>
   );
 
@@ -377,7 +418,7 @@ export function App() {
       isHovered={isHovered}
       fullscreenHidden={false}
       activeWidget={activeWidget}
-      onSelectWidget={setActiveWidget}
+      onSelectWidget={selectWidget}
       onToggleExpand={handleToggleExpand}
       compactContent={compactContent}
       expandedContent={expandedContent}

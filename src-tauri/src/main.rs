@@ -444,18 +444,28 @@ fn open_external_url(url: String) -> Result<(), String> {
     open_url_in_browser(&url)
 }
 
-fn acquire_single_instance_guard() -> Option<windows::Win32::Foundation::HANDLE> {
+struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+fn acquire_single_instance_guard() -> Option<SingleInstanceGuard> {
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\MyIslandSingleInstanceMutex")).ok()?;
+        let handle = CreateMutexW(None, true, w!("Local\\MyIslandSingleInstanceMutex")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
             return None;
         }
-        Some(handle)
+        Some(SingleInstanceGuard(handle))
     }
 }
 
@@ -476,13 +486,9 @@ fn main() {
         .ok()
         .flatten()
         .unwrap_or(0);
-    let saved_dock: DockPosition = storage
-        .get_setting("dock_position")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // Always open docked at center top on launch
     if let Ok(mut g) = shared_geom.lock() {
-        g.dock = saved_dock;
+        g.dock = DockPosition::default();
     }
 
     let setup_geom = shared_geom.clone();

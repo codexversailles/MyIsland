@@ -35,16 +35,25 @@ const CITY_CATALOG: WorldCity[] = [
   { label: "Seoul", timeZone: "Asia/Seoul" },
 ];
 
-function computeZoneLabel(city: WorldCity, now: Date): {
-  dateText: string;
-  timeDigits: string;
-  meridiem: string;
-  zoneText: string;
-} {
-  const dateText = new Intl.DateTimeFormat("en-US", {
+function getTimeZoneOffsetMinutes(timeZone: string, now: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    timeZoneName: "shortOffset",
+  }).formatToParts(now);
+  const raw = parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT";
+  const match = raw.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+  if (!match) return 0;
+  const sign = match[1] === "+" ? 1 : -1;
+  const h = Number(match[2] || 0);
+  const m = Number(match[3] || 0);
+  return sign * (h * 60 + m);
+}
+
+function computeClockMeta(city: WorldCity, now: Date) {
+  const shortDate = new Intl.DateTimeFormat("en-US", {
     timeZone: city.timeZone,
-    weekday: "long",
-    month: "long",
+    weekday: "short",
+    month: "short",
     day: "numeric",
   }).format(now);
 
@@ -55,12 +64,24 @@ function computeZoneLabel(city: WorldCity, now: Date): {
   const rawOffset = offsetParts.find((p) => p.type === "timeZoneName")?.value ?? "GMT";
   const utcLabel = rawOffset === "GMT" ? "UTC+0" : rawOffset.replace("GMT", "UTC").replace("-", "−");
 
-  return {
-    dateText,
-    timeDigits: "",
-    meridiem: "",
-    zoneText: `${city.label} · ${utcLabel}`,
-  };
+  const localOffsetMin = -now.getTimezoneOffset();
+  const cityOffsetMin = getTimeZoneOffsetMinutes(city.timeZone, now);
+  const diffHours = (cityOffsetMin - localOffsetMin) / 60;
+  const relLabel =
+    Math.abs(diffHours) < 0.05
+      ? "Local"
+      : `${diffHours > 0 ? "+" : "−"}${Number.isInteger(Math.abs(diffHours)) ? Math.abs(diffHours) : Math.abs(diffHours).toFixed(1)}h`;
+
+  const hour24 = Number(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: city.timeZone,
+      hour: "2-digit",
+      hour12: false,
+    }).format(now)
+  );
+  const isDaytime = hour24 >= 6 && hour24 < 18;
+
+  return { shortDate, utcLabel, relLabel, isDaytime };
 }
 
 function formatClockTime(now: Date, tz: string, use24Hour: boolean, showSeconds: boolean) {
@@ -136,7 +157,7 @@ export function ClockWidget() {
           <div style={{ display: "flex", gap: 4 }}>
             <button
               type="button"
-              className={`inbox-filter-btn`}
+              className="inbox-filter-btn"
               aria-pressed={config.use24Hour}
               onClick={() => updateConfig({ ...config, use24Hour: !config.use24Hour })}
             >
@@ -144,7 +165,7 @@ export function ClockWidget() {
             </button>
             <button
               type="button"
-              className={`inbox-filter-btn`}
+              className="inbox-filter-btn"
               aria-pressed={config.showSeconds}
               onClick={() => updateConfig({ ...config, showSeconds: !config.showSeconds })}
             >
@@ -180,61 +201,25 @@ export function ClockWidget() {
   }
 
   const activeCity = config.cities[config.selectedIndex] ?? DEFAULT_CITIES[0];
-  const meta = computeZoneLabel(activeCity, now);
+  const meta = computeClockMeta(activeCity, now);
   const { digits, meridiem } = formatClockTime(
     now,
     activeCity.timeZone,
     config.use24Hour,
     config.showSeconds
   );
-  const hour24 = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: activeCity.timeZone,
-      hour: "2-digit",
-      hour12: false,
-    }).format(now)
-  );
-  const isDaytime = hour24 >= 6 && hour24 < 18;
-  const secProgress = ((now.getSeconds() + now.getMilliseconds() / 1000) / 60) * 100;
 
   return (
-    <div className="clock-view" onClick={(e) => e.stopPropagation()}>
-      <div className="clock-part">
-        <div className="t-date clip">{meta.dateText}</div>
-        <div className="clock-time-row">
-          <MistDigits
-            value={digits}
-            className="t-big-time tabular"
-          />
-          {meridiem && <span className="t-meridiem">{meridiem}</span>}
-        </div>
-        <div className="clock-sec-track" aria-hidden="true">
-          <span className="clock-sec-fill" style={{ width: `${secProgress.toFixed(1)}%` }} />
-        </div>
-        <div className="clock-zone-pill">
-          {isDaytime ? (
-            <Sun size={11} weight="fill" color="var(--island-amber)" />
-          ) : (
-            <MoonStars size={11} weight="fill" color="var(--island-accent)" />
-          )}
-          <span className="t-zone clip">{meta.zoneText}</span>
-        </div>
-      </div>
-
-      <div className="clock-side">
-        <div className="clock-places" role="tablist" aria-label="World clock places">
-          <span
-            className="clock-marker"
-            style={{ transform: `translateY(${7.5 + config.selectedIndex * 20}px)` }}
-            aria-hidden="true"
-          />
+    <div className="clock-deck" onClick={(e) => e.stopPropagation()}>
+      <div className="clock-deck-bar">
+        <div className="clock-city-rail" role="tablist" aria-label="World clock places">
           {config.cities.map((city, idx) => (
             <button
               key={city.timeZone}
               type="button"
               role="tab"
               aria-selected={idx === config.selectedIndex}
-              className={`clock-place ${idx === config.selectedIndex ? "chosen" : ""}`.trim()}
+              className={`clock-city-tab ${idx === config.selectedIndex ? "is-active" : ""}`.trim()}
               onClick={() => updateConfig({ ...config, selectedIndex: idx })}
             >
               {city.label}
@@ -245,13 +230,36 @@ export function ClockWidget() {
         <button
           type="button"
           className="island-button faint"
-          style={{ width: 26, height: 26 }}
+          style={{ width: 24, height: 24, flexShrink: 0 }}
           aria-label="Clock settings: time format, seconds, zone and places"
           title="Clock settings"
           onClick={() => setEditingSettings(true)}
         >
-          <GearSix size={14} weight="bold" />
+          <GearSix size={13} weight="bold" />
         </button>
+      </div>
+
+      <div className="clock-deck-stage">
+        <div className="clock-hero-block">
+          <MistDigits
+            value={digits}
+            className={`clock-hero-digits tabular ${config.showSeconds ? "has-sec" : ""}`.trim()}
+          />
+          {meridiem && <span className="clock-hero-meridiem">{meridiem}</span>}
+        </div>
+
+        <div className="clock-meta-col">
+          <div className="clock-daylight-row">
+            {meta.isDaytime ? (
+              <Sun size={13} weight="fill" color="var(--island-amber)" />
+            ) : (
+              <MoonStars size={13} weight="fill" color="var(--island-accent)" />
+            )}
+            <span className="clock-rel-tag">{meta.relLabel}</span>
+          </div>
+          <div className="clock-date-line clip">{meta.shortDate}</div>
+          <div className="clock-utc-line">{meta.utcLabel}</div>
+        </div>
       </div>
     </div>
   );

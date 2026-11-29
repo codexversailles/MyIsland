@@ -1,13 +1,15 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   CaretDown,
   Check,
   Microphone,
+  MicrophoneSlash,
   SpeakerHigh,
   SpeakerSlash,
   Waveform,
 } from "@phosphor-icons/react";
+import "../styles/volume-minimal.css";
 
 interface AudioDeviceInfo {
   id: string;
@@ -37,7 +39,7 @@ interface MixerSnapshot {
   channels: MixerChannelInfo[];
 }
 
-function RotaryMasterKnob({
+function MinimalRotaryKnob({
   value,
   muted,
   onChange,
@@ -48,21 +50,21 @@ function RotaryMasterKnob({
 }) {
   const dragStartRef = useRef<{ y: number; startVal: number } | null>(null);
   const clamped = Math.max(0, Math.min(100, value));
-  // 27 radial ticks across -135 deg to +135 deg (step 10.3846 deg)
-  const tickCount = 27;
+  const tickCount = 15;
   const pointerAngle = -135 + (clamped / 100) * 270;
 
   return (
     <svg
-      width="80"
-      height="68"
-      viewBox="0 0 80 72"
+      width="72"
+      height="66"
+      viewBox="0 0 72 66"
       role="slider"
       tabIndex={0}
       aria-label="Master volume"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={clamped}
+      className="vol-min-knob-svg"
       style={{ touchAction: "none" }}
       onWheel={(e) => {
         e.stopPropagation();
@@ -77,57 +79,79 @@ function RotaryMasterKnob({
       onPointerMove={(e) => {
         if (!dragStartRef.current) return;
         const dy = dragStartRef.current.y - e.clientY;
-        const next = Math.round(Math.max(0, Math.min(100, dragStartRef.current.startVal + dy * 0.9)));
+        const next = Math.round(
+          Math.max(0, Math.min(100, dragStartRef.current.startVal + dy * 0.9))
+        );
         onChange(next);
       }}
       onPointerUp={() => {
         dragStartRef.current = null;
       }}
       onKeyDown={(e) => {
-        if (e.key === "ArrowUp" || e.key === "ArrowRight") onChange(Math.min(100, clamped + 2));
-        if (e.key === "ArrowDown" || e.key === "ArrowLeft") onChange(Math.max(0, clamped - 2));
+        if (e.key === "ArrowUp" || e.key === "ArrowRight") {
+          e.preventDefault();
+          onChange(Math.min(100, clamped + 2));
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          onChange(Math.max(0, clamped - 2));
+        }
       }}
     >
       <defs>
-        <radialGradient id="knobFaceGrad" cx="38%" cy="30%" r="72%">
-          <stop offset="0%" stopColor="rgba(255,255,255,0.18)" />
-          <stop offset="100%" stopColor="rgba(255,255,255,0.05)" />
+        <radialGradient id="volMinKnobMatte" cx="38%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#2f3239" />
+          <stop offset="58%" stopColor="#202228" />
+          <stop offset="100%" stopColor="#17191d" />
         </radialGradient>
+        <filter id="volMinKnobShadow" x="-30%" y="-30%" width="160%" height="160%">
+          <feDropShadow
+            dx="0"
+            dy="2.5"
+            stdDeviation="2.4"
+            floodColor="#000000"
+            floodOpacity="0.62"
+          />
+        </filter>
       </defs>
-      <g transform="translate(40, 38)">
+
+      <g transform="translate(36, 35)">
+        {/* Minimal radial tick marks */}
         {Array.from({ length: tickCount }).map((_, idx) => {
           const deg = -135 + idx * (270 / (tickCount - 1));
-          const lit = !muted && idx / (tickCount - 1) <= clamped / 100;
+          const ratio = idx / (tickCount - 1);
+          const lit = !muted && clamped > 0 && ratio <= clamped / 100;
           return (
             <rect
               key={idx}
-              x="-0.85"
-              y="-34"
-              width="1.7"
-              height="4.4"
-              rx="0.85"
-              fill={lit ? "var(--island-accent)" : "var(--island-track)"}
+              x="-0.65"
+              y="-31"
+              width="1.3"
+              height="3.2"
+              rx="0.65"
+              fill={lit ? "#7cb4ff" : "rgba(255,255,255,0.14)"}
               transform={`rotate(${deg.toFixed(2)})`}
             />
           );
         })}
 
-        <circle
-          cx="0"
-          cy="0"
-          r="25"
-          fill="url(#knobFaceGrad)"
-          stroke="rgba(255,255,255,0.12)"
-          strokeWidth="1"
-        />
+        {/* Soft recessed dark matte well (zero border/stroke) */}
+        <circle cx="0" cy="0" r="23.5" fill="#0c0d10" />
+
+        {/* Matte tactile rotary dial */}
+        <g filter="url(#volMinKnobShadow)">
+          <circle cx="0" cy="0" r="20" fill="url(#volMinKnobMatte)" />
+        </g>
+
+        {/* Single crisp indicator line */}
         <g transform={`rotate(${pointerAngle.toFixed(2)})`}>
           <rect
-            x="-1.3"
-            y="-21"
-            width="2.6"
-            height="9"
-            rx="1.3"
-            fill={muted ? "var(--island-muted)" : "var(--island-text)"}
+            x="-1"
+            y="-16.5"
+            width="2"
+            height="7"
+            rx="1"
+            fill={muted ? "#ff6961" : "rgba(245,245,247,0.92)"}
           />
         </g>
       </g>
@@ -135,7 +159,7 @@ function RotaryMasterKnob({
   );
 }
 
-function VerticalAppFader({
+function MinimalVerticalFader({
   value,
   muted,
   label,
@@ -146,34 +170,29 @@ function VerticalAppFader({
   label: string;
   onChange: (nextVal: number) => void;
 }) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const clamped = Math.max(0, Math.min(100, value));
-  // Track runs y=6 (100%) to y=62 (0%)
-  const handleY = 62 - (clamped / 100) * 56;
+  const capOffset = (clamped / 100) * 9;
 
   const updateFromClientY = (clientY: number) => {
-    const el = svgRef.current;
+    const el = slotRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const relY = clientY - rect.top;
-    const ratio = 1 - (relY - 6) / 56;
+    const ratio = 1 - (clientY - rect.top) / Math.max(1, rect.height);
     onChange(Math.round(Math.max(0, Math.min(100, ratio * 100))));
   };
 
   return (
-    <svg
-      ref={svgRef}
-      width="32"
-      height="68"
-      viewBox="0 0 32 68"
+    <div
+      ref={slotRef}
       role="slider"
       tabIndex={0}
       aria-label={`${label} volume`}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={clamped}
-      style={{ touchAction: "none" }}
+      className={`vol-min-fader ${muted ? "is-muted" : ""}`.trim()}
       onWheel={(e) => {
         e.stopPropagation();
         const step = e.deltaY < 0 ? 5 : -5;
@@ -181,7 +200,7 @@ function VerticalAppFader({
       }}
       onPointerDown={(e) => {
         e.stopPropagation();
-        (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+        (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
         draggingRef.current = true;
         updateFromClientY(e.clientY);
       }}
@@ -202,37 +221,16 @@ function VerticalAppFader({
         }
       }}
     >
-      {/* 11 pairs of side scale ticks */}
-      {Array.from({ length: 11 }).map((_, idx) => {
-        const y = 6 + idx * 5.6;
-        return (
-          <g key={idx}>
-            <rect x="6" y={y} width="3" height="1" fill="rgba(255,255,255,0.18)" />
-            <rect x="23" y={y} width="3" height="1" fill="rgba(255,255,255,0.18)" />
-          </g>
-        );
-      })}
-      {/* Center track */}
-      <rect x="14.75" y="6" width="2.5" height="56" rx="1.25" fill="var(--island-track)" />
-      {/* Active fill */}
-      <rect
-        x="14.75"
-        y={handleY}
-        width="2.5"
-        height={Math.max(0, 62 - handleY)}
-        rx="1.25"
-        fill={muted ? "var(--island-muted)" : "var(--island-accent)"}
-      />
-      {/* 12x4 pill handle */}
-      <rect
-        x="10"
-        y={handleY - 2}
-        width="12"
-        height="4"
-        rx="2"
-        fill={muted ? "var(--island-muted)" : "var(--island-text)"}
-      />
-    </svg>
+      <div className="vol-min-fader-slot">
+        <div className="vol-min-fader-fill" style={{ height: `${clamped}%` }} />
+      </div>
+      <div
+        className="vol-min-fader-cap"
+        style={{ bottom: `calc(${clamped}% - ${capOffset.toFixed(2)}px)` }}
+      >
+        <span className="vol-min-fader-notch" />
+      </div>
+    </div>
   );
 }
 
@@ -300,47 +298,46 @@ export function VolumeMixerWidget() {
   };
 
   return (
-    <div className="tool-view" onClick={(e) => e.stopPropagation()}>
-      <div className="tool-header" style={{ justifyContent: "flex-end" }}>
-        <div className="tool-actions">
+    <div className="tool-view mixer vol-min-mixer" onClick={(e) => e.stopPropagation()}>
+      <div className="tool-header">
+        <div className="vol-min-flow" role="tablist" aria-label="Audio direction">
           <button
             type="button"
-            className="mixer-device-btn"
-            aria-label="Choose audio device"
-            onClick={() => setPickingDevice((v) => !v)}
-          >
-            <span className="clip">{snap.activeDeviceName || "Speakers"}</span>
-            <CaretDown size={11} weight="bold" />
-          </button>
-
-          <button
-            type="button"
-            className={`island-button ${flow === "output" ? "" : "faint"}`.trim()}
-            style={{ width: 26, height: 26 }}
-            aria-label="Output"
-            title="Output devices"
+            role="tab"
+            aria-selected={flow === "output"}
+            className={`vol-min-flow-btn ${flow === "output" ? "is-active" : ""}`.trim()}
             onClick={() => {
               setFlow("output");
               setPickingDevice(false);
             }}
           >
-            <SpeakerHigh size={14} weight="bold" />
+            <SpeakerHigh size={11} weight="bold" />
+            <span>Out</span>
           </button>
-
           <button
             type="button"
-            className={`island-button ${flow === "input" ? "" : "faint"}`.trim()}
-            style={{ width: 26, height: 26 }}
-            aria-label="Input"
-            title="Input microphones"
+            role="tab"
+            aria-selected={flow === "input"}
+            className={`vol-min-flow-btn ${flow === "input" ? "is-active" : ""}`.trim()}
             onClick={() => {
               setFlow("input");
               setPickingDevice(false);
             }}
           >
-            <Microphone size={14} weight="bold" />
+            <Microphone size={11} weight="bold" />
+            <span>In</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          className={`vol-min-device-pill ${pickingDevice ? "is-open" : ""}`.trim()}
+          aria-label="Choose audio device"
+          onClick={() => setPickingDevice((v) => !v)}
+        >
+          <span className="clip">{snap.activeDeviceName || "Speakers"}</span>
+          <CaretDown size={10} weight="bold" />
+        </button>
       </div>
 
       {loading ? (
@@ -360,7 +357,7 @@ export function VolumeMixerWidget() {
           </button>
         </div>
       ) : pickingDevice ? (
-        <div className="mixer-devices">
+        <div className="mixer-devices tool-scroll">
           {snap.devices.map((dev) => (
             <button
               key={dev.id}
@@ -375,52 +372,55 @@ export function VolumeMixerWidget() {
                   .catch(() => setPickingDevice(false));
               }}
             >
-              <span className="clip">Use {dev.name}</span>
-              {dev.isDefault && <Check size={13} weight="bold" />}
+              <span className="clip">{dev.name}</span>
+              {dev.isDefault && <Check size={12} weight="bold" color="var(--island-accent)" />}
             </button>
           ))}
         </div>
       ) : (
-        <div className="mixer">
-          <div className="mixer-master">
-            <RotaryMasterKnob
+        <div className="vol-min-deck">
+          <div className="vol-min-master-bay">
+            <MinimalRotaryKnob
               value={snap.masterVolume}
               muted={snap.masterMuted}
               onChange={handleMasterVol}
             />
-            <div className="mixer-master-words">
+            <div className="vol-min-master-footer">
               <button
                 type="button"
-                className="island-button"
-                style={{ width: 28, height: 28 }}
+                className={`vol-min-mute-btn ${snap.masterMuted ? "is-muted" : ""}`.trim()}
                 aria-label={snap.masterMuted ? "Unmute" : "Mute"}
                 onClick={handleMasterMute}
               >
-                {snap.masterMuted ? (
-                  <SpeakerSlash size={14} weight="fill" color="var(--island-unread)" />
+                {flow === "input" ? (
+                  snap.masterMuted ? (
+                    <MicrophoneSlash size={11} weight="fill" />
+                  ) : (
+                    <Microphone size={11} weight="fill" />
+                  )
+                ) : snap.masterMuted ? (
+                  <SpeakerSlash size={11} weight="fill" />
                 ) : (
-                  <SpeakerHigh size={14} weight="fill" />
+                  <SpeakerHigh size={11} weight="fill" />
                 )}
               </button>
-              <span className="tabular">{snap.masterVolume}</span>
+              <span
+                className={`vol-min-readout tabular ${snap.masterMuted ? "is-muted" : ""}`.trim()}
+              >
+                {String(snap.masterVolume).padStart(2, "0")}
+              </span>
             </div>
           </div>
 
-          <div className="mixer-divider" />
-
-          <div className="mixer-rack">
+          <div className="vol-min-fader-bay interactive-surface">
             {flow === "input" ? (
-              <div className="t-subtitle" style={{ paddingLeft: 6 }}>
-                Microphone input level set to {snap.masterVolume}%
-              </div>
+              <div className="vol-min-empty">Mic gain · {snap.masterVolume}%</div>
             ) : snap.channels.length === 0 ? (
-              <div className="t-subtitle" style={{ paddingLeft: 6 }}>
-                No active app audio streams
-              </div>
+              <div className="vol-min-empty">No active app channels</div>
             ) : (
               snap.channels.map((ch) => (
-                <div key={ch.id} className="mixer-channel" title={`${ch.name}: ${ch.volume}%`}>
-                  <VerticalAppFader
+                <div key={ch.id} className="vol-min-channel" title={`${ch.name}: ${ch.volume}%`}>
+                  <MinimalVerticalFader
                     value={ch.volume}
                     muted={ch.muted}
                     label={ch.name}
@@ -428,8 +428,7 @@ export function VolumeMixerWidget() {
                   />
                   <button
                     type="button"
-                    className="island-button"
-                    style={{ width: 28, height: 28, opacity: ch.muted ? 0.38 : ch.isSystem ? 0.68 : 1 }}
+                    className={`vol-min-ch-btn ${ch.muted ? "is-muted" : ""}`.trim()}
                     aria-label={`${ch.muted ? "Unmute" : "Mute"} ${ch.name}`}
                     onClick={() => handleChannelMute(ch.id, ch.muted)}
                   >
@@ -437,12 +436,12 @@ export function VolumeMixerWidget() {
                       <img
                         src={ch.iconDataUrl}
                         alt=""
-                        width={18}
-                        height={18}
-                        style={{ borderRadius: 4 }}
+                        width={14}
+                        height={14}
+                        style={{ borderRadius: 3 }}
                       />
                     ) : (
-                      <Waveform size={15} weight="bold" />
+                      <Waveform size={12} weight="bold" />
                     )}
                   </button>
                 </div>

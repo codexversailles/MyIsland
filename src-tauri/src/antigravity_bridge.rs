@@ -29,6 +29,35 @@ pub struct AgentOption {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SwarmMemberInfo {
+    pub name: String,
+    pub role: String,
+    pub state: String, // "working" | "waiting" | "stopped" | "killed"
+    pub task: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMessageInfo {
+    pub seq: u64,
+    pub from: String,
+    pub to: String,
+    pub snippet: String,
+    pub is_done: bool,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmSnapshot {
+    pub active: bool,
+    pub title: String,
+    pub members: Vec<SwarmMemberInfo>,
+    pub recent_messages: Vec<SwarmMessageInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AntigravitySnapshot {
     pub connected: bool,
     pub status: String, // "idle" | "working" | "asking"
@@ -46,6 +75,7 @@ pub struct AntigravitySnapshot {
     pub can_stop: bool,
     pub can_revert: bool,
     pub activity_lines: Vec<String>,
+    pub swarm: Option<SwarmSnapshot>,
 }
 
 impl Default for AntigravitySnapshot {
@@ -67,6 +97,7 @@ impl Default for AntigravitySnapshot {
             can_stop: false,
             can_revert: false,
             activity_lines: Vec::new(),
+            swarm: None,
         }
     }
 }
@@ -507,7 +538,13 @@ fn inspect_latest_antigravity_brain(bridge: &SharedAntigravityBridge) -> Option<
     // Long commands (builds) get a 180s grace window; normal steps drop quietly to idle after 35s of silence
     let active_timeout = if last_tool_is_long_cmd { 180 } else { 35 };
 
-    let status = if is_turn_stopped || is_turn_complete {
+    let swarm = inspect_active_swarm(&brain_root, &conv_id);
+    let any_swarm_worker_working = swarm
+        .as_ref()
+        .map(|s| s.members.iter().any(|m| m.role == "worker" && m.state == "working"))
+        .unwrap_or(false);
+
+    let base_status = if is_turn_stopped || is_turn_complete {
         "idle"
     } else if age_secs < 90 && pending_question.is_some() {
         "asking"
@@ -515,6 +552,12 @@ fn inspect_latest_antigravity_brain(bridge: &SharedAntigravityBridge) -> Option<
         "working"
     } else {
         "idle"
+    };
+
+    let status = if base_status != "asking" && any_swarm_worker_working {
+        "working"
+    } else {
+        base_status
     };
 
     let elapsed_sec = if status == "working" {
@@ -557,10 +600,254 @@ fn inspect_latest_antigravity_brain(bridge: &SharedAntigravityBridge) -> Option<
             can_stop: false,
             can_revert: false,
             activity_lines: recent_activity,
+            swarm,
         },
         is_turn_complete,
         step_index: last_step_index,
     })
+}
+
+pub fn inspect_active_swarm(brain_root: &Path, active_conv_id: &str) -> Option<SwarmSnapshot> {
+    let now = SystemTime::now();
+    let mut direct_match: Option<(PathBuf, Value, SystemTime)> = None;
+    let mut recent_match: Option<(PathBuf, Value, SystemTime)> = None;
+
+    for entry in std::fs::read_dir(brain_root).ok()?.flatten() {
+        let conv_dir = entry.path();
+        if !conv_dir.is_dir() {
+            continue;
+        }
+        let coord_conv_id = conv_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let swarm_dir = conv_dir.join(".system_generated").join("swarm");
+        let members_path = swarm_dir.join("members.json");
+        if !members_path.exists() {
+            continue;
+        }
+
+        let members_mtime = std::fs::metadata(&members_path)
+            .and_then(|m| m.modified())
+            .ok();
+        let board_mtime = std::fs::metadata(swarm_dir.join("board.jsonl"))
+            .and_then(|m| m.modified())
+            .ok();
+        let latest_mtime = match (members_mtime, board_mtime) {
+            (Some(a), Some(b)) => a.max(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => continue,
+        };
+
+        let Ok(raw_members) = std::fs::read_to_string(&members_path) else {
+            continue;
+        };
+        let Ok(members_val) = serde_json::from_str::<Value>(&raw_members) else {
+            continue;
+        };
+
+        let is_direct = !active_conv_id.is_empty()
+            && (coord_conv_id == active_conv_id
+                || members_val
+                    .get("members")
+                    .and_then(|v| v.as_object())
+                    .map(|map| {
+                        map.values().any(|m| {
+                            m.get("conversation_id")
+                                .and_then(|v| v.as_str())
+                                == Some(active_conv_id)
+                        })
+                    })
+                    .unwrap_or(false));
+
+        if is_direct {
+            let replace = direct_match
+                .as_ref()
+                .map(|(_, _, best_t)| latest_mtime > *best_t)
+                .unwrap_or(true);
+            if replace {
+                direct_match = Some((swarm_dir, members_val, latest_mtime));
+            }
+        } else {
+            let age_secs = now
+                .duration_since(latest_mtime)
+                .map(|d| d.as_secs())
+                .unwrap_or(u64::MAX);
+            if age_secs <= 600 {
+                let replace = recent_match
+                    .as_ref()
+                    .map(|(_, _, best_t)| latest_mtime > *best_t)
+                    .unwrap_or(true);
+                if replace {
+                    recent_match = Some((swarm_dir, members_val, latest_mtime));
+                }
+            }
+        }
+    }
+
+    let (swarm_dir, members_val, _) = direct_match.or(recent_match)?;
+
+    let plan_val: Option<Value> = std::fs::read_to_string(swarm_dir.join("plan.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let tasks_map = plan_val
+        .as_ref()
+        .and_then(|v| v.get("tasks"))
+        .and_then(|v| v.as_object());
+
+    let title = members_val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            plan_val
+                .as_ref()
+                .and_then(|v| v.pointer("/goal/title"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Swarm")
+        .to_string();
+
+    let mut members: Vec<SwarmMemberInfo> = Vec::new();
+    if let Some(map) = members_val.get("members").and_then(|v| v.as_object()) {
+        for (name, m) in map {
+            if name == "monitor" || name.starts_with("monitor-") {
+                continue;
+            }
+            let role = m
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("worker")
+                .to_string();
+            let killed = m.get("killed").and_then(|v| v.as_bool()).unwrap_or(false);
+            let phase = m.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+            let wake_mode = m.get("wake_mode").and_then(|v| v.as_str()).unwrap_or("");
+            let state = if killed || phase == "KILLED" {
+                "killed"
+            } else if phase == "RUNNING" && wake_mode == "working" {
+                "working"
+            } else if phase == "RUNNING" {
+                "waiting"
+            } else {
+                "stopped"
+            };
+            let task = tasks_map
+                .and_then(|t| t.get(name))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+
+            members.push(SwarmMemberInfo {
+                name: name.clone(),
+                role,
+                state: state.to_string(),
+                task,
+            });
+        }
+    }
+
+    members.sort_by(|a, b| {
+        let a_coord = a.name == "coordinator" || a.role == "coordinator";
+        let b_coord = b.name == "coordinator" || b.role == "coordinator";
+        b_coord.cmp(&a_coord).then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut recent_messages: Vec<SwarmMessageInfo> = Vec::new();
+    let mut last_msg_has_mention = false;
+    let board_path = swarm_dir.join("board.jsonl");
+    if let Some(lines) = read_tail_lines(&board_path, 32) {
+        let non_empty: Vec<&str> = lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let start = non_empty.len().saturating_sub(6);
+        for line in &non_empty[start..] {
+            let Ok(obj) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let seq = obj.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let from = obj
+                .get("agent")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let kind = obj
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("post")
+                .to_string();
+            let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let is_done = text.contains("[done]");
+
+            let trimmed = text.trim_start();
+            let (to, has_mention, after_mention) = if let Some(rest) = trimmed.strip_prefix('@') {
+                let token_end = rest
+                    .find(|c: char| {
+                        c.is_whitespace() || matches!(c, ':' | ',' | ';' | ')' | ']' | '>')
+                    })
+                    .unwrap_or(rest.len());
+                let target = &rest[..token_end];
+                if !target.is_empty() {
+                    let remainder = rest[token_end..]
+                        .trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == ',');
+                    (target.to_string(), true, remainder)
+                } else {
+                    ("all".to_string(), false, trimmed)
+                }
+            } else {
+                ("all".to_string(), false, trimmed)
+            };
+
+            let stripped = after_mention
+                .replace("[done]", " ")
+                .replace('`', "")
+                .replace(['\r', '\n'], " ");
+            let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+            let snippet = if collapsed.chars().count() <= 76 {
+                collapsed
+            } else {
+                truncate_str(&collapsed, 75)
+            };
+
+            last_msg_has_mention = has_mention;
+            recent_messages.push(SwarmMessageInfo {
+                seq,
+                from,
+                to,
+                snippet,
+                is_done,
+                kind,
+            });
+        }
+    }
+
+    let has_live_worker = members
+        .iter()
+        .any(|m| m.role == "worker" && m.state != "killed");
+    let any_worker_working = members
+        .iter()
+        .any(|m| m.role == "worker" && m.state == "working");
+    let last_is_coord_final_done = recent_messages
+        .last()
+        .map(|m| m.from == "coordinator" && m.is_done && !last_msg_has_mention)
+        .unwrap_or(false);
+
+    let active = has_live_worker && (!last_is_coord_final_done || any_worker_working);
+    if active {
+        Some(SwarmSnapshot {
+            active: true,
+            title,
+            members,
+            recent_messages,
+        })
+    } else {
+        None
+    }
 }
 
 fn read_tail_lines(path: &Path, max_lines: usize) -> Option<Vec<String>> {

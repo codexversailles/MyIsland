@@ -326,25 +326,32 @@ export function useIslandSpring(
       }
       if (compactLayerRef.current) {
         const hideFactor = Math.max(sp.p.val, sp.b.val);
-        const cOpacity = Math.max(0, Math.min(1, 1 - hideFactor * 2.2));
-        const cScale = 1 - hideFactor * 0.1;
-        const cBlur = hideFactor > 0.02 ? hideFactor * 6 : 0;
+        const cOpacity =
+          variant === "expanded"
+            ? Math.max(0, Math.min(1, 1 - hideFactor * 3.2))
+            : Math.max(0, Math.min(1, 1 - Math.max(0, hideFactor - 0.18) * 2.2));
+        const cScale = 1 - hideFactor * 0.06;
+        const cBlur = hideFactor > 0.02 ? Math.min(5, hideFactor * 8) : 0;
         compactLayerRef.current.style.opacity = cOpacity.toFixed(3);
         compactLayerRef.current.style.transform = `scale(${cScale.toFixed(3)})`;
         compactLayerRef.current.style.filter = cBlur > 0.05 ? `blur(${cBlur.toFixed(2)}px)` : "none";
       }
       if (expandedLayerRef.current) {
-        const eProgress = Math.max(0, Math.min(1, (sp.p.val - 0.1) / 0.9));
-        const sc = 0.65 + 0.35 * sp.p.val;
-        const eBlur = sp.p.val < 0.985 ? (1 - sp.p.val) * 9 : 0;
+        const growing = variant === "expanded";
+        // Match Navisle choreography: reveal around progress 0.45..0.55 on grow; crisp unblurred fast exit on shrink
+        const eOpacity = growing
+          ? Math.max(0, Math.min(1, (sp.p.val - 0.42) / 0.52))
+          : Math.max(0, Math.min(1, (sp.p.val - 0.65) / 0.35));
+        const sc = Math.max(0.6, Math.min(1, sp.w.val / 392));
+        const eBlur = growing && sp.p.val < 0.985 ? Math.max(0, (1 - sp.p.val) * 10) : 0;
         const tx =
           edge === "left"
-            ? -12 * (1 - sp.p.val)
+            ? (sp.w.val - 392) * 0.06
             : edge === "right"
-            ? 12 * (1 - sp.p.val)
+            ? (392 - sp.w.val) * 0.06
             : 0;
-        const ty = edge === "top" ? -8.64 * (1 - sp.p.val) : 0;
-        expandedLayerRef.current.style.opacity = eProgress.toFixed(3);
+        const ty = edge === "top" ? (sp.h.val - 176) * 0.06 : 0;
+        expandedLayerRef.current.style.opacity = eOpacity.toFixed(3);
         expandedLayerRef.current.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${sc.toFixed(3)})`;
         expandedLayerRef.current.style.filter = eBlur > 0.05 ? `blur(${eBlur.toFixed(2)}px)` : "none";
       }
@@ -355,11 +362,14 @@ export function useIslandSpring(
       lastTs = now;
 
       const sp = springsRef.current;
-      const mW = stepSpring(sp.w, dt, 390, 31);
-      const mH = stepSpring(sp.h, dt, 390, 31);
-      const mE = stepSpring(sp.e, dt, 390, 31);
-      const mR = stepSpring(sp.r, dt, 390, 31);
-      const mP = stepSpring(sp.p, dt, 390, 31);
+      // Match Navisle shell spring feel: expand (period 0.36, damping 0.62) / contract (period 0.32, damping 0.76)
+      const k = variant === "expanded" ? 305 : 385;
+      const c = variant === "expanded" ? 21.6 : 29.8;
+      const mW = stepSpring(sp.w, dt, k, c);
+      const mH = stepSpring(sp.h, dt, k, c);
+      const mE = stepSpring(sp.e, dt, k, c);
+      const mR = stepSpring(sp.r, dt, k, c);
+      const mP = stepSpring(sp.p, dt, k, c);
       const mB = stepSpring(sp.b, dt, 260, 22);
 
       applyFrame();

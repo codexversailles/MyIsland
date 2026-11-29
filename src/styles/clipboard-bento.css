@@ -1,0 +1,182 @@
+/* Borderless, Fixed-Geometry Bento Clipboard */
+
+.bento-view {
+  gap: 6px;
+}
+
+.bento-view .tool-search {
+  border: 0;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.06);
+  transition: background 0.14s ease;
+}
+
+.bento-view .tool-search:focus,
+.bento-view .tool-search:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.bento-view button {
+  border: 0;
+}
+
+.bento-view .noise-chip {
+  border: 0;
+}
+
+.bento-clips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 84px;
+  gap: 6px;
+  align-content: start;
+}
+
+.bento-cell {
+  position: relative;
+  height: 84px;
+  min-width: 0;
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: none;
+  overflow: hidden;
+  transition: background 0.14s ease, transform var(--press-seconds) ease;
+}
+
+.bento-cell:hover {
+  border: 0;
+  background: rgba(255, 255, 255, 0.095);
+}
+
+.bento-cell:focus-visible {
+  outline: none;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.bento-cell:active {
+  transform: scale(0.98);
+}
+
+.bento-cell.is-pinned {
+  border: 0;
+  background: rgba(110, 168, 254, 0.09);
+}
+
+.bento-cell.is-pinned:hover {
+  border: 0;
+  background: rgba(110, 168, 254, 0.14);
+}
+
+.bento-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 18px;
+  flex-shrink: 0;
+}
+
+.bento-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--island-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.bento-tag.is-link {
+  background: rgba(110, 168, 254, 0.15);
+  color: var(--island-accent);
+}
+
+.bento-tag.is-files {
+  background: rgba(255, 179, 64, 0.15);
+  color: var(--island-amber);
+}
+
+.bento-tag.is-image {
+  background: rgba(167, 139, 250, 0.15);
+  color: #c4b5fd;
+}
+
+.bento-cell-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.42;
+  transition: opacity 0.14s ease;
+}
+
+.bento-cell:hover .bento-cell-actions,
+.bento-cell:focus-within .bento-cell-actions,
+.bento-cell.is-pinned .bento-cell-actions {
+  opacity: 1;
+}
+
+.bento-body {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  color: var(--island-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  flex: 1;
+  min-height: 0;
+}
+
+.bento-img {
+  width: 100%;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.bento-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.bento-foot .t-time {
+  font-size: 10px;
+  line-height: 12px;
+  color: rgba(255, 255, 255, 0.44);
+}
+
+.bento-copied {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(10, 10, 12, 0.88);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--island-accent);
+}
