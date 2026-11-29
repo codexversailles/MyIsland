@@ -444,7 +444,25 @@ fn open_external_url(url: String) -> Result<(), String> {
     open_url_in_browser(&url)
 }
 
+fn acquire_single_instance_guard() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\MyIslandSingleInstanceMutex")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            return None;
+        }
+        Some(handle)
+    }
+}
+
 fn main() {
+    let Some(_instance_guard) = acquire_single_instance_guard() else {
+        return;
+    };
     init_aumid();
     let storage = AppStorage::init().expect("Failed to initialize SQLite storage");
     let shared_geom: SharedOverlayGeometry = Arc::new(Mutex::new(OverlayGeometry::default()));

@@ -266,16 +266,13 @@ export function App() {
     compactInner = (
       <div className="idle-pill-row">
         <span className="idle-time tabular">{idleTimeText}</span>
-        <span className="idle-right">
-          {agy.connected && (
-            <span
-              className="status-dot"
-              style={{ width: 5, height: 5, opacity: 0.85 }}
-              aria-hidden="true"
-            />
-          )}
-          <span className="idle-handle" aria-hidden="true" />
-        </span>
+        {agy.connected && (
+          <span
+            className="idle-dot"
+            aria-hidden="true"
+          />
+        )}
+        <span className="idle-hover-bar" aria-hidden="true" />
       </div>
     );
   }

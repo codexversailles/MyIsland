@@ -176,40 +176,56 @@
 }
 
 .idle-pill-row {
+  position: relative;
   width: 100%;
-  height: 20px;
+  height: 22px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  gap: 8px;
+  justify-content: center;
+  padding: 0 14px;
 }
 
 .idle-time {
   font-family: var(--island-font-small);
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(245, 245, 245, 0.84);
-  letter-spacing: 0.01em;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(248, 248, 250, 0.94);
+  letter-spacing: -0.015em;
+  line-height: 1;
+  transition: color 0.16s ease, transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.idle-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.island-stage.is-hovered .idle-time {
+  color: #ffffff;
+  transform: translateY(-0.5px);
 }
 
-.idle-handle {
-  width: 22px;
-  height: 3px;
+.idle-dot {
+  position: absolute;
+  right: 12px;
+  width: 4.5px;
+  height: 4.5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.24);
-  transition: background 0.18s ease, width 0.18s ease;
+  background: var(--island-accent);
+  opacity: 0.68;
 }
 
-.island-stage.is-hovered .idle-handle {
-  width: 28px;
-  background: rgba(255, 255, 255, 0.5);
+.idle-hover-bar {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  width: 18px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.36);
+  transform: translateX(-50%) scaleX(0.5);
+  opacity: 0;
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.island-stage.is-hovered .idle-hover-bar {
+  opacity: 1;
+  transform: translateX(-50%) scaleX(1);
 }
 
 .island-layer.expanded {
