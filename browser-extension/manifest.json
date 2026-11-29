@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "MyIsland Web Media Bridge",
+  "version": "0.1.0",
+  "description": "Streams exact timeline, seek, shuffle, and repeat controls from YouTube Web, Spotify Web, and HTML5 players to MyIsland.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["tabs", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*", "<all_urls>"],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content-media.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { BellRinging, Clock, MusicNote } from "@phosphor-icons/react";
+import { AudioMeter } from "./components/AudioMeter";
+import { IslandStage } from "./components/IslandStage";
+import { WidgetIndex } from "./components/SwitcherRail";
+import { DockPosition } from "./engine/useIslandSpring";
+import { resolveCompactActivity, resolveShellVariant } from "./engine/priorityMachine";
+import { ClockWidget } from "./widgets/ClockWidget";
+import {
+  CompactMediaRow,
+  EMPTY_MEDIA_SNAPSHOT,
+  MediaSnapshot,
+  NowPlayingWidget,
+} from "./widgets/NowPlayingWidget";
+import {
+  CompactFocusRow,
+  FocusNoisePopup,
+  FocusState,
+  FocusWidget,
+  INITIAL_FOCUS_STATE,
+} from "./widgets/FocusWidget";
+import { NotesWidget } from "./widgets/NotesWidget";
+import { CompactToastRow, InboxRecord, InboxWidget } from "./widgets/InboxWidget";
+import { ClipboardWidget } from "./widgets/ClipboardWidget";
+import { VolumeMixerWidget } from "./widgets/VolumeMixerWidget";
+import {
+  EMPTY_GOOGLE_AUTH,
+  GmailWidget,
+  GoogleAuthStatus,
+} from "./widgets/GmailWidget";
+import { CalendarWidget } from "./widgets/CalendarWidget";
+import {
+  AntigravitySnapshot,
+  AntigravityWidget,
+  CompactAntigravityRow,
+  EMPTY_ANTIGRAVITY_SNAPSHOT,
+} from "./widgets/AntigravityWidget";
+
+export function App() {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [fullscreenHidden, setFullscreenHidden] = useState(false);
+  const [activeWidget, setActiveWidget] = useState<WidgetIndex>(0);
+  const [dock, setDock] = useState<DockPosition>({ edge: "top", offsetRatio: 500 });
+
+  const [media, setMedia] = useState<MediaSnapshot>(EMPTY_MEDIA_SNAPSHOT);
+  const [focus, setFocus] = useState<FocusState>(INITIAL_FOCUS_STATE);
+  const [inboxItems, setInboxItems] = useState<InboxRecord[]>([]);
+  const [activeToast, setActiveToast] = useState<InboxRecord | null>(null);
+  const [showUnreadWhenIdle, setShowUnreadWhenIdle] = useState(true);
+  const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatus>(EMPTY_GOOGLE_AUTH);
+  const [agy, setAgy] = useState<AntigravitySnapshot>(EMPTY_ANTIGRAVITY_SNAPSHOT);
+  const [idleTimeText, setIdleTimeText] = useState(() =>
+    new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date())
+  );
+
+  const toastTimerRef = useRef<number | null>(null);
+
+  const refreshInbox = useCallback(() => {
+    invoke<InboxRecord[]>("list_inbox_items")
+      .then(setInboxItems)
+      .catch(() => {});
+  }, []);
+
+  // Bootstrap initial snapshots & native Tauri event listeners
+  useEffect(() => {
+    invoke<DockPosition>("get_dock_position").then(setDock).catch(() => {});
+    invoke<MediaSnapshot>("get_current_media").then(setMedia).catch(() => {});
+    invoke<AntigravitySnapshot>("get_antigravity_state").then(setAgy).catch(() => {});
+    invoke<GoogleAuthStatus>("get_google_auth").then(setGoogleAuth).catch(() => {});
+    refreshInbox();
+
+    const unlisteners = [
+      listen<boolean>("island://hover", (e) => setIsHovered(e.payload)),
+      listen<boolean>("island://fullscreen", (e) => {
+        setFullscreenHidden(e.payload);
+        if (e.payload) setIsExpanded(false);
+      }),
+      listen("island://toggle-expand", () => setIsExpanded((v) => !v)),
+      listen("island://close", () => setIsExpanded(false)),
+      listen<DockPosition>("island://dock", (e) => setDock(e.payload)),
+      listen<MediaSnapshot>("island://media", (e) => setMedia(e.payload)),
+      listen<AntigravitySnapshot>("island://antigravity", (e) => setAgy(e.payload)),
+      listen<GoogleAuthStatus>("island://google-auth", (e) => setGoogleAuth(e.payload)),
+      listen("island://inbox-updated", () => refreshInbox()),
+      listen<InboxRecord>("island://toast", (e) => {
+        setActiveToast(e.payload);
+        refreshInbox();
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = window.setTimeout(() => {
+          setActiveToast(null);
+        }, 4200);
+      }),
+    ];
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFocus((p) => ({ ...p, noiseMenuOpen: false }));
+        setIsExpanded(false);
+        invoke("set_keyboard_focus", { enabled: false }).catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unlisteners.forEach((p) => p.then((fn) => fn()));
+    };
+  }, [refreshInbox]);
+
+  // Keep compact idle mini-clock fresh on minute boundaries
+  useEffect(() => {
+    const updateClock = () =>
+      setIdleTimeText(
+        new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date())
+      );
+    updateClock();
+    const id = window.setInterval(updateClock, 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Authoritative 1s countdown loop for Focus Timer
+  useEffect(() => {
+    if (!focus.running || focus.paused) return;
+    const id = window.setInterval(() => {
+      setFocus((prev) => {
+        if (!prev.running || prev.paused) return prev;
+        if (prev.remainingSeconds > 1) {
+          return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+        }
+        // Stretch completed
+        if (prev.mode === "zen") {
+          return {
+            ...prev,
+            running: false,
+            paused: false,
+            remainingSeconds: prev.zenMinutes * 60,
+          };
+        }
+        if (prev.phase === "work") {
+          const isLast = prev.currentSession >= prev.pomoSessions;
+          const nextPhase = isLast ? "long" : "short";
+          const dur = (isLast ? prev.pomoLong : prev.pomoShort) * 60;
+          return { ...prev, phase: nextPhase, remainingSeconds: dur, totalSeconds: dur };
+        }
+        const nextSession = prev.phase === "long" ? 1 : prev.currentSession + 1;
+        const dur = prev.pomoWork * 60;
+        return {
+          ...prev,
+          phase: "work",
+          currentSession: nextSession,
+          remainingSeconds: dur,
+          totalSeconds: dur,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [focus.running, focus.paused]);
+
+  // Close floating menus when collapsing or switching widgets
+  useEffect(() => {
+    if (!isExpanded || activeWidget !== 2) {
+      setFocus((p) => (p.noiseMenuOpen ? { ...p, noiseMenuOpen: false } : p));
+    }
+    if (!isExpanded) {
+      invoke("set_keyboard_focus", { enabled: false }).catch(() => {});
+    }
+  }, [isExpanded, activeWidget]);
+
+  const unreadCount = inboxItems.filter((i) => i.unread).length;
+  const compactKind = resolveCompactActivity({
+    isExpanded,
+    hasActiveToast: activeToast !== null,
+    antigravityStatus: googleAuth.connected ? agy.status : "idle",
+    focusRunning: focus.running,
+    mediaPlaying: media.hasSession && media.playing,
+    unreadInboxCount: unreadCount,
+    showUnreadSummaryWhenIdle: showUnreadWhenIdle,
+  });
+
+  const variant = resolveShellVariant(isExpanded, compactKind);
+
+  const handleToggleExpand = () => {
+    if (!isExpanded) {
+      // Jump straight to the widget owning the compact live activity when clicked
+      if (compactKind === "toast" || compactKind === "inbox-unread") {
+        setActiveToast(null);
+        setActiveWidget(4);
+      } else if (compactKind === "antigravity-asking" || compactKind === "antigravity-working") {
+        setActiveWidget(9);
+      } else if (compactKind === "focus-running") {
+        setActiveWidget(2);
+      } else if (compactKind === "media-playing") {
+        setActiveWidget(1);
+      }
+      setIsExpanded(true);
+    } else {
+      setIsExpanded(false);
+    }
+  };
+
+  const isSideDock = dock.edge !== "top";
+
+  // When docked on left/right side, display ONLY feature icons (zero text)
+  let compactInner = null;
+  if (compactKind === "toast" || compactKind === "inbox-unread") {
+    compactInner = isSideDock ? (
+      <div className="side-compact-col" title={activeToast?.title || "New notifications"}>
+        <span className="status-dot" />
+        <BellRinging size={15} weight="fill" color="var(--island-accent)" className="agy-anim-tilt" />
+        <span className="side-handle" />
+      </div>
+    ) : (
+      <CompactToastRow toast={activeToast} unreadCount={unreadCount} />
+    );
+  } else if (compactKind === "antigravity-asking" || compactKind === "antigravity-working") {
+    compactInner = <CompactAntigravityRow state={agy} vertical={isSideDock} />;
+  } else if (compactKind === "focus-running") {
+    const circ = 2 * Math.PI * 6;
+    const ratio = focus.totalSeconds > 0 ? focus.remainingSeconds / focus.totalSeconds : 0;
+    compactInner = isSideDock ? (
+      <div className="side-compact-col" title="Focus Timer running">
+        <svg width="16" height="16" viewBox="0 0 14 14" aria-hidden="true">
+          <circle cx="7" cy="7" r="6" fill="none" stroke="var(--island-track)" strokeWidth="2" />
+          <circle
+            cx="7"
+            cy="7"
+            r="6"
+            fill="none"
+            stroke="var(--island-text)"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={circ}
+            strokeDashoffset={circ * (1 - Math.max(0, Math.min(1, ratio)))}
+            transform="rotate(-90 7 7)"
+          />
+        </svg>
+        <span className="side-handle" />
+      </div>
+    ) : (
+      <CompactFocusRow state={focus} />
+    );
+  } else if (compactKind === "media-playing") {
+    compactInner = isSideDock ? (
+      <div className="side-compact-col" title={media.title}>
+        {media.artworkUrl ? (
+          <img src={media.artworkUrl} alt="" className="island-artwork sm" />
+        ) : (
+          <MusicNote size={14} weight="fill" color="var(--island-text)" />
+        )}
+        <AudioMeter bars={3} size="compact" active={media.playing} level={media.audioPeak} />
+      </div>
+    ) : (
+      <CompactMediaRow media={media} />
+    );
+  } else if (isSideDock) {
+    compactInner = (
+      <div className="side-compact-col">
+        <Clock size={14} weight="fill" color="rgba(245, 245, 245, 0.72)" />
+        <span className="side-handle" aria-hidden="true" />
+      </div>
+    );
+  } else {
+    compactInner = (
+      <div className="idle-pill-row">
+        <span className="idle-time tabular">{idleTimeText}</span>
+        <span className="idle-right">
+          {agy.connected && (
+            <span
+              className="status-dot"
+              style={{ width: 5, height: 5, opacity: 0.85 }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="idle-handle" aria-hidden="true" />
+        </span>
+      </div>
+    );
+  }
+
+  const compactContent = compactInner ? (
+    <div key={compactKind} className="compact-mist-enter">
+      {compactInner}
+    </div>
+  ) : null;
+
+  let expandedInner = null;
+  switch (activeWidget) {
+    case 0:
+      expandedInner = <ClockWidget />;
+      break;
+    case 1:
+      expandedInner = (
+        <NowPlayingWidget
+          media={media}
+          focusRunning={focus.running}
+          onStopFocus={() =>
+            setFocus((p) => ({
+              ...p,
+              running: false,
+              paused: false,
+              noiseMenuOpen: false,
+            }))
+          }
+        />
+      );
+      break;
+    case 2:
+      expandedInner = (
+        <FocusWidget
+          state={focus}
+          onChange={setFocus}
+          mediaPlaying={media.hasSession && media.playing}
+          onPauseMedia={() => {
+            invoke("media_control", { action: "playPause", value: null }).catch(() => {});
+          }}
+        />
+      );
+      break;
+    case 3:
+      expandedInner = <NotesWidget />;
+      break;
+    case 4:
+      expandedInner = (
+        <InboxWidget
+          items={inboxItems}
+          onRefresh={refreshInbox}
+          showUnreadWhenIdle={showUnreadWhenIdle}
+          onToggleUnreadWhenIdle={() => setShowUnreadWhenIdle((v) => !v)}
+        />
+      );
+      break;
+    case 5:
+      expandedInner = <ClipboardWidget />;
+      break;
+    case 6:
+      expandedInner = <VolumeMixerWidget />;
+      break;
+    case 7:
+      expandedInner = <GmailWidget auth={googleAuth} onAuthChange={setGoogleAuth} />;
+      break;
+    case 8:
+      expandedInner = (
+        <CalendarWidget
+          auth={googleAuth}
+          onOpenConnect={() => setActiveWidget(7)}
+        />
+      );
+      break;
+    case 9:
+      expandedInner = (
+        <AntigravityWidget
+          state={agy}
+          googleAuth={googleAuth}
+          onOpenGmailConnect={() => setActiveWidget(7)}
+        />
+      );
+      break;
+  }
+
+  const expandedContent = (
+    <div key={activeWidget} className={isExpanded ? "widget-mist-enter" : ""}>
+      {expandedInner}
+    </div>
+  );
+
+  const popupContent =
+    isExpanded && activeWidget === 2 ? (
+      <FocusNoisePopup state={focus} onChange={setFocus} />
+    ) : null;
+
+  return (
+    <IslandStage
+      dock={dock}
+      onDockChange={setDock}
+      variant={variant}
+      isExpanded={isExpanded}
+      isHovered={isHovered}
+      fullscreenHidden={false}
+      activeWidget={activeWidget}
+      onSelectWidget={setActiveWidget}
+      onToggleExpand={handleToggleExpand}
+      compactContent={compactContent}
+      expandedContent={expandedContent}
+      popupContent={popupContent}
+    />
+  );
+}
