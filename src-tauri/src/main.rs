@@ -358,7 +358,7 @@ fn connect_antigravity_hooks() -> Result<String, String> {
     let sibling = curr_exe
         .parent()
         .ok_or_else(|| "Missing exe dir".to_string())?
-        .join("island-agy-hook.exe");
+        .join("MyIsland-hook.exe");
     install_global_antigravity_hook(&sibling)
 }
 

@@ -2130,7 +2130,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "navisle-island"
+name = "myisland"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

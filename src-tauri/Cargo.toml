@@ -1,10 +1,18 @@
 [package]
-name = "navisle-island"
+name = "myisland"
 version = "0.1.0"
-description = "1:1 Dynamic Island Desktop Overlay for Windows"
-authors = ["eijoj"]
+description = "MyIsland: Native Windows Dynamic Island Desktop Overlay"
+authors = ["codexversailles"]
 edition = "2021"
-default-run = "navisle-island"
+default-run = "MyIsland"
+
+[[bin]]
+name = "MyIsland"
+path = "src/main.rs"
+
+[[bin]]
+name = "MyIsland-hook"
+path = "src/bin/island-agy-hook.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
