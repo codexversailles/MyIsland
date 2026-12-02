@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 interface MistDigitsProps {
   value: string;
@@ -6,63 +6,124 @@ interface MistDigitsProps {
 }
 
 interface CharCell {
+  slotKey: string;
   curr: string;
   prev: string | null;
   flipKey: number;
 }
 
+interface MistState {
+  value: string;
+  cells: CharCell[];
+}
+
+const MIST_SETTLE_MS = 480;
+
+/**
+ * Assign deterministic slot keys per colon-separated segment, right-aligned within
+ * each segment so hour width changes (9:42 -> 10:42) or toggling seconds
+ * (3:42 -> 3:42:05) never shift or re-animate unchanged digits or colons.
+ */
+function buildSlottedChars(value: string): Array<{ slotKey: string; ch: string }> {
+  const segments = value.split(":");
+  const result: Array<{ slotKey: string; ch: string }> = [];
+
+  segments.forEach((seg, segIdx) => {
+    const chars = Array.from(seg);
+    chars.forEach((ch, idx) => {
+      const rightOffset = chars.length - 1 - idx;
+      result.push({ slotKey: `s${segIdx}-r${rightOffset}`, ch });
+    });
+    if (segIdx < segments.length - 1) {
+      result.push({ slotKey: `sep-${segIdx}`, ch: ":" });
+    }
+  });
+
+  return result;
+}
+
+function createInitialCells(value: string): CharCell[] {
+  return buildSlottedChars(value).map(({ slotKey, ch }) => ({
+    slotKey,
+    curr: ch,
+    prev: null,
+    flipKey: 0,
+  }));
+}
+
+function transitionCells(existing: CharCell[], nextValue: string): CharCell[] {
+  const prevBySlot = new Map<string, CharCell>();
+  for (const cell of existing) {
+    prevBySlot.set(cell.slotKey, cell);
+  }
+
+  return buildSlottedChars(nextValue).map(({ slotKey, ch }) => {
+    const prevCell = prevBySlot.get(slotKey);
+    if (!prevCell) {
+      return { slotKey, curr: ch, prev: "", flipKey: 1 };
+    }
+    if (prevCell.curr === ch) {
+      // Unchanged slot — preserve cell untouched so it never blurs or re-animates
+      return prevCell;
+    }
+    return {
+      slotKey,
+      curr: ch,
+      prev: prevCell.curr,
+      flipKey: prevCell.flipKey + 1,
+    };
+  });
+}
+
 export function MistDigits({ value, className = "" }: MistDigitsProps) {
-  const [cells, setCells] = useState<CharCell[]>(() =>
-    Array.from(value).map((ch) => ({ curr: ch, prev: null, flipKey: 0 }))
-  );
-  const prevValueRef = useRef(value);
+  const [state, setState] = useState<MistState>(() => ({
+    value,
+    cells: createInitialCells(value),
+  }));
+
+  // Derive changed slots synchronously during render to avoid 1-frame stale flashes
+  if (state.value !== value) {
+    setState({
+      value,
+      cells: transitionCells(state.cells, value),
+    });
+  }
+
+  const hasActiveMist = state.cells.some((c) => c.prev !== null);
 
   useEffect(() => {
-    if (prevValueRef.current === value) return;
-    const oldChars = Array.from(prevValueRef.current);
-    const nextChars = Array.from(value);
-    prevValueRef.current = value;
-
-    // Align right-to-left (like Navisle) so width shifts only mist changed digits
-    setCells((existing) =>
-      nextChars.map((ch, idx) => {
-        const rightOffset = nextChars.length - 1 - idx;
-        const oldIdx = oldChars.length - 1 - rightOffset;
-        const old = oldIdx >= 0 ? oldChars[oldIdx] : undefined;
-        const prevCell = existing[existing.length - 1 - rightOffset];
-        const prevFlip = prevCell?.flipKey ?? 0;
-        if (old !== undefined && old !== ch) {
-          return { curr: ch, prev: old, flipKey: prevFlip + 1 };
-        }
-        if (old === undefined) {
-          return { curr: ch, prev: "", flipKey: prevFlip + 1 };
-        }
-        return { curr: ch, prev: null, flipKey: prevFlip };
-      })
-    );
-  }, [value]);
+    if (!hasActiveMist) return;
+    const settledValue = state.value;
+    const timer = window.setTimeout(() => {
+      setState((curr) => {
+        if (curr.value !== settledValue) return curr;
+        if (!curr.cells.some((c) => c.prev !== null)) return curr;
+        return {
+          ...curr,
+          cells: curr.cells.map((c) => (c.prev !== null ? { ...c, prev: null } : c)),
+        };
+      });
+    }, MIST_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [hasActiveMist, state.value]);
 
   return (
     <span className={`mist-digits ${className}`.trim()} aria-label={value}>
-      {cells.map((cell, idx) => {
-        const rightIdx = cells.length - 1 - idx;
-        return (
-          <span
-            key={`r${rightIdx}-${cell.curr === ":" ? "sep" : "d"}`}
-            className="mist-cell"
-            aria-hidden="true"
-          >
-            {cell.prev !== null && cell.prev !== "" && (
-              <span key={`out-${cell.flipKey}`} className="mist-out">
-                {cell.prev}
-              </span>
-            )}
-            <span key={`in-${cell.flipKey}`} className={cell.prev !== null ? "mist-in" : undefined}>
-              {cell.curr}
+      {state.cells.map((cell) => (
+        <span key={cell.slotKey} className="mist-cell" aria-hidden="true">
+          {cell.prev !== null && cell.prev !== "" && (
+            <span key={`out-${cell.flipKey}`} className="mist-out">
+              {cell.prev}
             </span>
+          )}
+          <span
+            key={`in-${cell.flipKey}`}
+            className={cell.prev !== null ? "mist-in" : undefined}
+          >
+            {cell.curr}
           </span>
-        );
-      })}
+        </span>
+      ))}
     </span>
   );
 }

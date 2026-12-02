@@ -22,7 +22,7 @@ use audio::{
     switch_default_audio_device, MixerSnapshot,
 };
 use clipboard::{
-    spawn_clipboard_listener, write_text_to_clipboard, ClipboardController,
+    paste_clip, spawn_clipboard_listener, write_text_to_clipboard, ClipboardController,
     SharedClipboardController,
 };
 use fullscreen::spawn_fullscreen_watcher;
@@ -194,6 +194,21 @@ fn list_clips(state: State<'_, ManagedState>, query: String) -> Result<Vec<ClipR
 #[tauri::command]
 fn copy_text_to_clipboard(state: State<'_, ManagedState>, text: String) -> Result<(), String> {
     write_text_to_clipboard(&state.clipboard_ctrl, &text)
+}
+
+#[tauri::command]
+async fn paste_clip_item(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+    id: String,
+    kind: String,
+    content: String,
+) -> Result<(), String> {
+    let storage = state.storage.clone();
+    let ctrl = state.clipboard_ctrl.clone();
+    tokio::task::spawn_blocking(move || paste_clip(&app, &storage, &ctrl, &id, &kind, &content))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -549,6 +564,7 @@ fn main() {
             restore_note,
             list_clips,
             copy_text_to_clipboard,
+            paste_clip_item,
             toggle_clip_pin,
             delete_clip_item,
             clear_clipboard_history,

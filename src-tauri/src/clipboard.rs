@@ -7,18 +7,23 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::Foundation::{
+    GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
@@ -139,17 +144,18 @@ unsafe fn is_excluded_from_history() -> bool {
     false
 }
 
-unsafe fn capture_clipboard_snapshot(storage: &SharedStorage) -> Option<ClipRecord> {
-    // Brief retry in case source app still holds clipboard open
-    let mut opened = false;
-    for _ in 0..4 {
+unsafe fn open_clipboard_with_retry() -> Result<(), String> {
+    for _ in 0..10 {
         if OpenClipboard(HWND::default()).is_ok() {
-            opened = true;
-            break;
+            return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    if !opened {
+    Err("Clipboard is busy and could not be opened".into())
+}
+
+unsafe fn capture_clipboard_snapshot(storage: &SharedStorage) -> Option<ClipRecord> {
+    if open_clipboard_with_retry().is_err() {
         return None;
     }
 
@@ -213,15 +219,23 @@ unsafe fn capture_clipboard_snapshot(storage: &SharedStorage) -> Option<ClipReco
                 let ptr = GlobalLock(hglobal) as *const u8;
                 if !ptr.is_null() && total_bytes > std::mem::size_of::<BITMAPINFOHEADER>() {
                     let slice = std::slice::from_raw_parts(ptr, total_bytes);
-                    let decoded = decode_dib_to_thumbnail(slice);
+                    let decoded = decode_dib_to_image(slice);
                     let _ = GlobalUnlock(hglobal);
-                    if let Some((data_url, aspect, hash)) = decoded {
+                    if let Some((full_png, data_url, aspect, hash)) = decoded {
+                        let img_path = storage.clips_dir.join(format!("{}.png", hash));
+                        let stored_content = if img_path.exists()
+                            || std::fs::write(&img_path, &full_png).is_ok()
+                        {
+                            img_path.to_string_lossy().to_string()
+                        } else {
+                            data_url.clone()
+                        };
                         let now = now_unix_secs();
                         return Some((
                             ClipRecord {
                                 id: format!("clip-{}", now_millis()),
                                 kind: "image".into(),
-                                content: data_url.clone(),
+                                content: stored_content,
                                 subtitle: "Image".into(),
                                 preview_data_url: Some(data_url),
                                 aspect_ratio: aspect,
@@ -298,7 +312,7 @@ unsafe fn capture_clipboard_snapshot(storage: &SharedStorage) -> Option<ClipReco
     None
 }
 
-unsafe fn decode_dib_to_thumbnail(dib: &[u8]) -> Option<(String, f64, String)> {
+unsafe fn decode_dib_to_image(dib: &[u8]) -> Option<(Vec<u8>, String, f64, String)> {
     let hdr = &*(dib.as_ptr() as *const BITMAPINFOHEADER);
     let w = hdr.biWidth.unsigned_abs();
     let top_down = hdr.biHeight < 0;
@@ -336,6 +350,10 @@ unsafe fn decode_dib_to_thumbnail(dib: &[u8]) -> Option<(String, f64, String)> {
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(w, h, rgba)?;
     let aspect = (w as f64) / (h.max(1) as f64);
 
+    let mut full_out = Cursor::new(Vec::new());
+    img.write_to(&mut full_out, image::ImageFormat::Png).ok()?;
+    let full_png = full_out.into_inner();
+
     let max_w = 260u32;
     let resized = if w > max_w {
         let nh = ((h as f64) * (max_w as f64 / w as f64)).round().max(1.0) as u32;
@@ -347,28 +365,182 @@ unsafe fn decode_dib_to_thumbnail(dib: &[u8]) -> Option<(String, f64, String)> {
     let mut out = Cursor::new(Vec::new());
     resized.write_to(&mut out, image::ImageFormat::Png).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
-    Some((format!("data:image/png;base64,{}", b64), aspect, hash))
+    Some((full_png, format!("data:image/png;base64,{}", b64), aspect, hash))
+}
+
+unsafe fn set_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), String> {
+    let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, data.len())
+        .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+    let dst = GlobalLock(hmem) as *mut u8;
+    if dst.is_null() {
+        let _ = GlobalFree(hmem);
+        return Err("GlobalLock returned null".into());
+    }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+    let _ = GlobalUnlock(hmem);
+    if SetClipboardData(format, HANDLE(hmem.0)).is_err() {
+        let _ = GlobalFree(hmem);
+        return Err(format!("SetClipboardData failed for format {format}"));
+    }
+    Ok(())
+}
+
+unsafe fn write_unicode_text_locked(text: &str) -> Result<(), String> {
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
+    set_clipboard_bytes(CF_UNICODETEXT.0 as u32, bytes)
+}
+
+unsafe fn write_files_locked(content: &str) -> Result<(), String> {
+    let paths: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return Err("No file paths in clip".into());
+    }
+
+    let mut wide_list: Vec<u16> = Vec::new();
+    for p in paths {
+        wide_list.extend(p.encode_utf16());
+        wide_list.push(0);
+    }
+    wide_list.push(0); // double-null terminator
+
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let total_size = header_size + wide_list.len() * 2;
+    let mut buf = vec![0u8; total_size];
+
+    let df = DROPFILES {
+        pFiles: header_size as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    std::ptr::copy_nonoverlapping(
+        &df as *const DROPFILES as *const u8,
+        buf.as_mut_ptr(),
+        header_size,
+    );
+    std::ptr::copy_nonoverlapping(
+        wide_list.as_ptr() as *const u8,
+        buf.as_mut_ptr().add(header_size),
+        wide_list.len() * 2,
+    );
+
+    set_clipboard_bytes(CF_HDROP.0 as u32, &buf)
+}
+
+fn load_image_png_bytes(content: &str) -> Result<Vec<u8>, String> {
+    if let Some(rest) = content.strip_prefix("data:image/") {
+        let (_, b64) = rest
+            .split_once(";base64,")
+            .ok_or_else(|| "Invalid image data URL".to_string())?;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("Failed to decode image base64: {e}"))
+    } else {
+        std::fs::read(content).map_err(|e| format!("Failed to read cached clip image: {e}"))
+    }
+}
+
+unsafe fn write_image_locked(content: &str) -> Result<(), String> {
+    let png_bytes = load_image_png_bytes(content)?;
+    let img = image::load_from_memory(&png_bytes)
+        .map_err(|e| format!("Failed to decode PNG image: {e}"))?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err("Empty image dimensions".into());
+    }
+
+    let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
+    let pixel_bytes = (w as usize) * (h as usize) * 4;
+    let mut dib = vec![0u8; hdr_size + pixel_bytes];
+
+    let hdr = BITMAPINFOHEADER {
+        biSize: hdr_size as u32,
+        biWidth: w as i32,
+        biHeight: h as i32, // bottom-up DIB for maximum Windows app compatibility
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: pixel_bytes as u32,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+    std::ptr::copy_nonoverlapping(
+        &hdr as *const BITMAPINFOHEADER as *const u8,
+        dib.as_mut_ptr(),
+        hdr_size,
+    );
+
+    let raw = img.as_raw();
+    for y in 0..(h as usize) {
+        let dst_y = (h as usize) - 1 - y;
+        let dst_row = hdr_size + dst_y * (w as usize) * 4;
+        let src_row = y * (w as usize) * 4;
+        for x in 0..(w as usize) {
+            let sp = src_row + x * 4;
+            let dp = dst_row + x * 4;
+            dib[dp] = raw[sp + 2];     // B
+            dib[dp + 1] = raw[sp + 1]; // G
+            dib[dp + 2] = raw[sp];     // R
+            dib[dp + 3] = raw[sp + 3]; // A
+        }
+    }
+
+    set_clipboard_bytes(CF_DIB.0 as u32, &dib)?;
+
+    let png_fmt = RegisterClipboardFormatW(w!("PNG"));
+    if png_fmt != 0 {
+        let _ = set_clipboard_bytes(png_fmt, &png_bytes);
+    }
+    Ok(())
 }
 
 pub fn write_text_to_clipboard(ctrl: &SharedClipboardController, text: &str) -> Result<(), String> {
-    ctrl.ignore_next.store(true, Ordering::SeqCst);
+    write_clip_to_clipboard(ctrl, "text", text)
+}
+
+pub fn write_clip_to_clipboard(
+    ctrl: &SharedClipboardController,
+    kind: &str,
+    content: &str,
+) -> Result<(), String> {
     unsafe {
-        OpenClipboard(HWND::default()).map_err(|e| e.to_string())?;
+        open_clipboard_with_retry()?;
+        ctrl.ignore_next.store(true, Ordering::SeqCst);
         let _ = EmptyClipboard();
 
-        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let byte_len = utf16.len() * 2;
-        if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
-            let dst = GlobalLock(hmem) as *mut u16;
-            if !dst.is_null() {
-                std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
-                let _ = GlobalUnlock(hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hmem.0));
-            }
-        }
+        let res = match kind {
+            "files" => write_files_locked(content),
+            "image" => write_image_locked(content),
+            _ => write_unicode_text_locked(content),
+        };
+
         let _ = CloseClipboard();
+        if res.is_err() {
+            ctrl.ignore_next.store(false, Ordering::SeqCst);
+        }
+        res
     }
-    Ok(())
+}
+
+/// Writes the clip to the Windows system clipboard (preserving text, image DIB/PNG, or file HDROP)
+/// without sending Ctrl+V, leaving the user in control of when and where to paste.
+pub fn paste_clip(
+    _app: &AppHandle,
+    _storage: &SharedStorage,
+    ctrl: &SharedClipboardController,
+    _id: &str,
+    kind: &str,
+    content: &str,
+) -> Result<(), String> {
+    write_clip_to_clipboard(ctrl, kind, content)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

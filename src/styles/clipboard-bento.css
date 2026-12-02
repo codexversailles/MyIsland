@@ -1,4 +1,4 @@
-/* Borderless, Fixed-Geometry Bento Clipboard */
+/* Clipboard: Apple dark bento grid (borderless, 6px gap, kind-based fixed spans) */
 
 .bento-view {
   gap: 6px;
@@ -7,7 +7,7 @@
 .bento-view .tool-search {
   border: 0;
   box-shadow: none;
-  background: rgba(255, 255, 255, 0.06);
+  background: #1a1a1a;
   transition: background 0.14s ease;
 }
 
@@ -16,161 +16,313 @@
   border: 0;
   outline: none;
   box-shadow: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: #222;
 }
 
-.bento-view button {
-  border: 0;
-}
-
+.bento-view button,
 .bento-view .noise-chip {
   border: 0;
 }
 
-.bento-clips {
+/* Grid: 3-column Apple Bento (Template B), 6px gap, fixed row height so text never clips */
+.abg-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: 84px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 74px;
+  grid-auto-flow: row dense;
   gap: 6px;
-  align-content: start;
 }
 
-.bento-cell {
+.abg-card.is-wide {
+  grid-column: span 2;
+}
+
+.abg-card.is-tall {
+  grid-column: span 1;
+  grid-row: span 2;
+}
+
+.abg-card.is-unit {
+  grid-column: span 1;
+}
+
+/* Card foundation (dark theme tokens, scaled to the island) */
+.abg-card {
   position: relative;
-  height: 84px;
   min-width: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 7px 9px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 4px;
-  background: rgba(255, 255, 255, 0.055);
-  box-shadow: none;
+  gap: 2px;
   overflow: hidden;
-  transition: background 0.14s ease, transform var(--press-seconds) ease;
+  background: linear-gradient(145deg, #1a1a1a, #0d0d0d);
+  box-shadow: none;
+  color: #f5f5f7;
+  cursor: pointer;
+  isolation: isolate;
+  transition: filter 0.16s ease, transform var(--press-seconds) ease;
 }
 
-.bento-cell:hover {
-  border: 0;
-  background: rgba(255, 255, 255, 0.095);
+.abg-card.tint-blue {
+  background: linear-gradient(145deg, #0a1628, #0d0d0d);
 }
 
-.bento-cell:focus-visible {
+.abg-card.tint-amber {
+  background: linear-gradient(145deg, #241706, #0d0d0d);
+}
+
+.abg-card.tint-purple {
+  background: linear-gradient(145deg, #1a0a28, #0d0d0d);
+}
+
+/* Radial glow accent (Apple dark card depth) */
+.abg-card::after {
+  content: "";
+  position: absolute;
+  top: -34px;
+  right: -34px;
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, transparent 70%);
+}
+
+.abg-card.tint-blue::after {
+  background: radial-gradient(circle, rgba(41, 151, 255, 0.12) 0%, transparent 70%);
+}
+
+.abg-card.tint-amber::after {
+  background: radial-gradient(circle, rgba(255, 179, 64, 0.12) 0%, transparent 70%);
+}
+
+.abg-card.tint-purple::after {
+  background: radial-gradient(circle, rgba(191, 90, 242, 0.12) 0%, transparent 70%);
+}
+
+/* Pinned: gradient top accent bar (hero-style), no border */
+.abg-card.is-pinned::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 3;
+  background: linear-gradient(90deg, #2997ff, #64d2ff, #2997ff);
+}
+
+.abg-card:hover {
+  filter: brightness(1.18);
+}
+
+.abg-card:focus-visible {
   outline: none;
-  background: rgba(255, 255, 255, 0.12);
+  filter: brightness(1.28);
 }
 
-.bento-cell:active {
-  transform: scale(0.98);
+.abg-card:active {
+  transform: scale(0.97);
 }
 
-.bento-cell.is-pinned {
-  border: 0;
-  background: rgba(110, 168, 254, 0.09);
-}
-
-.bento-cell.is-pinned:hover {
-  border: 0;
-  background: rgba(110, 168, 254, 0.14);
-}
-
-.bento-cell-top {
+/* Rows inside a card */
+.abg-top {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  min-height: 18px;
+  min-height: 16px;
   flex-shrink: 0;
 }
 
-.bento-tag {
+.abg-foot {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+/* Pills (dark badge component) */
+.abg-pill {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1.5px 6px;
+  height: 15px;
+  padding: 0 6px;
   border: 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--island-muted);
-  font-size: 9.5px;
+  border-radius: 100px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #aaa;
+  font-family: var(--island-font-small);
+  font-size: 9px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
-.bento-tag.is-link {
-  background: rgba(110, 168, 254, 0.15);
-  color: var(--island-accent);
+.abg-pill.is-blue {
+  background: rgba(41, 151, 255, 0.15);
+  color: #2997ff;
 }
 
-.bento-tag.is-files {
-  background: rgba(255, 179, 64, 0.15);
-  color: var(--island-amber);
+.abg-pill.is-purple {
+  background: rgba(191, 90, 242, 0.18);
+  color: #d29bf7;
 }
 
-.bento-tag.is-image {
-  background: rgba(167, 139, 250, 0.15);
-  color: #c4b5fd;
+.abg-glyph.is-amber {
+  color: #ffb340;
 }
 
-.bento-cell-actions {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  opacity: 0.42;
-  transition: opacity 0.14s ease;
+/* Typography: crisp Swiss/Apple hierarchy sized so nothing clips in 74px cells */
+.abg-num {
+  font-family: var(--island-font);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  color: #f5f5f7;
 }
 
-.bento-cell:hover .bento-cell-actions,
-.bento-cell:focus-within .bento-cell-actions,
-.bento-cell.is-pinned .bento-cell-actions {
-  opacity: 1;
-}
-
-.bento-body {
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 500;
-  color: var(--island-text);
+.abg-short {
+  font-family: var(--island-font);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 15px;
+  letter-spacing: -0.02em;
+  color: #f5f5f7;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
-  flex: 1;
+}
+
+.abg-host {
+  font-family: var(--island-font);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: -0.02em;
+  color: #f5f5f7;
+  min-width: 0;
+}
+
+.abg-body {
+  font-size: 10.5px;
+  line-height: 13.5px;
+  font-weight: 500;
+  color: #d8d8dc;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
   min-height: 0;
 }
 
-.bento-img {
-  width: 100%;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  object-fit: cover;
-  display: block;
-  background: rgba(255, 255, 255, 0.04);
+.abg-label {
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #888;
+  min-width: 0;
 }
 
-.bento-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.abg-age {
+  font-size: 9px;
+  font-weight: 500;
+  color: #555;
   flex-shrink: 0;
 }
 
-.bento-foot .t-time {
-  font-size: 10px;
-  line-height: 12px;
-  color: rgba(255, 255, 255, 0.44);
+/* Hover actions */
+.abg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
 }
 
-.bento-copied {
+.abg-card:hover .abg-actions,
+.abg-card:focus-within .abg-actions,
+.abg-card.is-pinned .abg-actions {
+  opacity: 1;
+}
+
+.abg-action {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 100px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: #aaa;
+  transition: background 0.12s ease, color 0.12s ease, transform var(--press-seconds) ease;
+}
+
+.abg-action:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+}
+
+.abg-action:active {
+  transform: scale(var(--press-scale));
+}
+
+.abg-action.is-on {
+  background: rgba(41, 151, 255, 0.2);
+  color: #2997ff;
+}
+
+/* Image tile: full-bleed photo card */
+.abg-photo {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   border: 0;
-  border-radius: 10px;
-  background: rgba(10, 10, 12, 0.88);
+  z-index: 0;
+}
+
+.abg-photo-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.45) 0%, transparent 38%, transparent 55%, rgba(0, 0, 0, 0.72) 100%);
+}
+
+.abg-card.is-tall .abg-label {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.abg-card.is-tall .abg-age {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+/* Copied confirmation */
+.abg-copied {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(10, 10, 12, 0.86);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -178,5 +330,6 @@
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--island-accent);
+  color: #2997ff;
+  animation: island-mist-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }

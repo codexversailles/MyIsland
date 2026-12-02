@@ -1,8 +1,10 @@
 use crate::storage::{now_unix_secs, SharedStorage};
 use base64::Engine;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -360,14 +362,18 @@ pub async fn start_google_oauth_flow(
     Ok(status)
 }
 
-async fn get_valid_access_token(storage: &SharedStorage) -> Result<String, String> {
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(6))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+async fn refresh_access_token(storage: &SharedStorage) -> Result<String, String> {
     let mut tokens: GoogleTokens = storage
         .get_setting("google_tokens")?
         .ok_or_else(|| "Not connected to Gmail".to_string())?;
-
-    if now_unix_secs() < tokens.expires_at {
-        return Ok(tokens.access_token);
-    }
 
     let refresh = tokens
         .refresh_token
@@ -377,7 +383,7 @@ async fn get_valid_access_token(storage: &SharedStorage) -> Result<String, Strin
         .get_setting("google_client_config")?
         .ok_or_else(|| "Missing Google OAuth Client ID".to_string())?;
 
-    let client = reqwest::Client::new();
+    let client = build_http_client();
     let mut form = vec![
         ("client_id", cfg.client_id),
         ("refresh_token", refresh),
@@ -392,10 +398,14 @@ async fn get_valid_access_token(storage: &SharedStorage) -> Result<String, Strin
         .form(&form)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Network error refreshing Google session: {}", e))?;
 
     if !resp.status().is_success() {
-        return Err("Could not refresh Google session. Please reconnect Gmail.".into());
+        let err_body = resp.text().await.unwrap_or_default();
+        if err_body.contains("invalid_grant") {
+            return Err("Google session expired (invalid_grant). Please reconnect Gmail.".into());
+        }
+        return Err(format!("Could not refresh Google session: {}", err_body));
     }
 
     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -412,16 +422,41 @@ async fn get_valid_access_token(storage: &SharedStorage) -> Result<String, Strin
     Ok(new_token)
 }
 
-pub async fn fetch_gmail_messages(storage: &SharedStorage) -> Result<Vec<GmailMessage>, String> {
-    let token = get_valid_access_token(storage).await?;
-    let client = reqwest::Client::new();
+async fn get_valid_access_token(storage: &SharedStorage) -> Result<String, String> {
+    let tokens: GoogleTokens = storage
+        .get_setting("google_tokens")?
+        .ok_or_else(|| "Not connected to Gmail".to_string())?;
 
-    let list_resp = client
-        .get("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=12&labelIds=INBOX")
+    if now_unix_secs() < tokens.expires_at {
+        return Ok(tokens.access_token);
+    }
+
+    refresh_access_token(storage).await
+}
+
+pub async fn fetch_gmail_messages(storage: &SharedStorage) -> Result<Vec<GmailMessage>, String> {
+    let mut token = get_valid_access_token(storage).await?;
+    let client = build_http_client();
+    let list_url =
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=12&labelIds=INBOX";
+
+    let mut list_resp = client
+        .get(list_url)
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Gmail network error: {}", e))?;
+
+    // Auto-refresh once if Google rejected the cached access token with 401
+    if list_resp.status().as_u16() == 401 {
+        token = refresh_access_token(storage).await?;
+        list_resp = client
+            .get(list_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| format!("Gmail network error: {}", e))?;
+    }
 
     if !list_resp.status().is_success() {
         let body = list_resp.text().await.unwrap_or_default();
@@ -439,66 +474,79 @@ pub async fn fetch_gmail_messages(storage: &SharedStorage) -> Result<Vec<GmailMe
         })
         .unwrap_or_default();
 
-    let mut out = Vec::new();
-    for id in ids {
-        let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date",
-            id
-        );
-        let Ok(resp) = client.get(&url).bearer_auth(&token).send().await else {
-            continue;
-        };
-        let Ok(msg) = resp.json::<Value>().await else {
-            continue;
-        };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
 
-        let thread_id = msg
-            .get("threadId")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&id)
-            .to_string();
-        let snippet = msg
-            .get("snippet")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .replace("&#39;", "'")
-            .replace("&quot;", "\"")
-            .replace("&amp;", "&");
-        let date_unix = msg
-            .get("internalDate")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse::<i64>().ok())
-            .map(|ms| ms / 1000)
-            .unwrap_or_else(now_unix_secs);
-        let unread = msg
-            .get("labelIds")
-            .and_then(|v| v.as_array())
-            .map(|labels| labels.iter().any(|l| l.as_str() == Some("UNREAD")))
-            .unwrap_or(false);
+    let fetched = join_all(ids.iter().map(|id| {
+        let client = client.clone();
+        let token = token.clone();
+        let id = id.clone();
+        async move {
+            let url = format!(
+                "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date",
+                id
+            );
+            let resp = client.get(&url).bearer_auth(&token).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let msg = resp.json::<Value>().await.ok()?;
 
-        let mut from = String::from("Unknown");
-        let mut subject = String::from("(No subject)");
-        if let Some(headers) = msg.pointer("/payload/headers").and_then(|v| v.as_array()) {
-            for h in headers {
-                let name = h.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let value = h.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                if name.eq_ignore_ascii_case("From") {
-                    from = clean_sender_name(value);
-                } else if name.eq_ignore_ascii_case("Subject") && !value.trim().is_empty() {
-                    subject = value.trim().to_string();
+            let thread_id = msg
+                .get("threadId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            let snippet = msg
+                .get("snippet")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace("&#39;", "'")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&");
+            let date_unix = msg
+                .get("internalDate")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<i64>().ok())
+                .map(|ms| ms / 1000)
+                .unwrap_or_else(now_unix_secs);
+            let unread = msg
+                .get("labelIds")
+                .and_then(|v| v.as_array())
+                .map(|labels| labels.iter().any(|l| l.as_str() == Some("UNREAD")))
+                .unwrap_or(false);
+
+            let mut from = String::from("Unknown");
+            let mut subject = String::from("(No subject)");
+            if let Some(headers) = msg.pointer("/payload/headers").and_then(|v| v.as_array()) {
+                for h in headers {
+                    let name = h.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let value = h.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    if name.eq_ignore_ascii_case("From") {
+                        from = clean_sender_name(value);
+                    } else if name.eq_ignore_ascii_case("Subject") && !value.trim().is_empty() {
+                        subject = value.trim().to_string();
+                    }
                 }
             }
-        }
 
-        out.push(GmailMessage {
-            id,
-            thread_id,
-            from,
-            subject,
-            snippet,
-            date_unix,
-            unread,
-        });
+            Some(GmailMessage {
+                id,
+                thread_id,
+                from,
+                subject,
+                snippet,
+                date_unix,
+                unread,
+            })
+        }
+    }))
+    .await;
+
+    let out: Vec<GmailMessage> = fetched.into_iter().flatten().collect();
+    if out.is_empty() {
+        return Err("Gmail messages could not be loaded. Try refreshing or reconnecting.".into());
     }
 
     Ok(out)

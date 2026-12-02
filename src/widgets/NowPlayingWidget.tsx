@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   MusicNote,
@@ -42,17 +42,86 @@ export const EMPTY_MEDIA_SNAPSHOT: MediaSnapshot = {
   audioPeak: 0,
 };
 
+const COMPACT_MARQUEE_GAP = 28;
+const COMPACT_MARQUEE_SPEED_PX_PER_SEC = 26;
+
 function formatMediaTime(sec: number, negative = false): string {
-  const s = Math.max(0, Math.floor(sec || 0));
-  const mins = Math.floor(s / 60);
+  const safe = Number.isFinite(sec) ? sec : 0;
+  const s = Math.max(0, Math.floor(safe));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
   const rem = s % 60;
-  return `${negative ? "-" : ""}${mins}:${String(rem).padStart(2, "0")}`;
+  const body =
+    hrs > 0
+      ? `${hrs}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+      : `${mins}:${String(rem).padStart(2, "0")}`;
+  return `${negative ? "-" : ""}${body}`;
+}
+
+function clampElapsed(sec: number, durationSec: number): number {
+  const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
+  return durationSec > 0 ? Math.min(durationSec, safe) : safe;
 }
 
 export function CompactMediaRow({ media }: { media: MediaSnapshot }) {
-  const overflowing = media.title.length > 17;
+  const label = media.title.trim() || media.artist.trim() || media.sourceApp.trim() || "Playing";
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLSpanElement | null>(null);
+  const [marquee, setMarquee] = useState<{ overflowing: boolean; loopPx: number; durationSec: number }>({
+    overflowing: false,
+    loopPx: 0,
+    durationSec: 9,
+  });
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const viewportEl = viewportRef.current;
+      const textEl = measureRef.current;
+      if (!viewportEl || !textEl) return;
+      const containerWidth = viewportEl.clientWidth;
+      const textWidth = Math.ceil(textEl.getBoundingClientRect().width);
+      const isOverflow = containerWidth > 0 && textWidth > containerWidth - 4;
+      if (!isOverflow) {
+        setMarquee((prev) => (prev.overflowing ? { overflowing: false, loopPx: 0, durationSec: 9 } : prev));
+        return;
+      }
+      const loopPx = textWidth + COMPACT_MARQUEE_GAP;
+      const durationSec = Math.max(
+        6.5,
+        Number((loopPx / COMPACT_MARQUEE_SPEED_PX_PER_SEC / 0.88).toFixed(2))
+      );
+      setMarquee((prev) =>
+        prev.overflowing && prev.loopPx === loopPx && prev.durationSec === durationSec
+          ? prev
+          : { overflowing: true, loopPx, durationSec }
+      );
+    };
+
+    measure();
+    const viewportEl = viewportRef.current;
+    const ro = typeof ResizeObserver !== "undefined" && viewportEl ? new ResizeObserver(measure) : null;
+    if (ro && viewportEl) ro.observe(viewportEl);
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+    };
+  }, [label]);
+
+  const trackStyle = marquee.overflowing
+    ? ({
+        ["--marquee-loop-px" as string]: `${marquee.loopPx}px`,
+        ["--marquee-duration" as string]: `${marquee.durationSec}s`,
+        ["--marquee-gap" as string]: `${COMPACT_MARQUEE_GAP}px`,
+      } as React.CSSProperties)
+    : undefined;
+
   return (
-    <div className="compact-row">
+    <div className="compact-row compact-media-row">
       {media.artworkUrl ? (
         <img src={media.artworkUrl} alt="" className="island-artwork sm" />
       ) : (
@@ -65,10 +134,23 @@ export function CompactMediaRow({ media }: { media: MediaSnapshot }) {
       )}
 
       <div
-        className={`marquee marquee-fade-end t-compact ${overflowing ? "is-overflowing" : ""}`.trim()}
-        style={{ maxWidth: 102, flex: 1 }}
+        ref={viewportRef}
+        className={`compact-marquee-viewport t-compact ${marquee.overflowing ? "is-overflowing" : ""}`.trim()}
       >
-        <span className="marquee-inner">{media.title}</span>
+        {marquee.overflowing && <span className="compact-marquee-mist is-left" aria-hidden="true" />}
+        <div className="compact-marquee-mask">
+          <div key={label} className="compact-marquee-track" style={trackStyle}>
+            <span className="compact-marquee-item">
+              <span ref={measureRef}>{label}</span>
+            </span>
+            {marquee.overflowing && (
+              <span className="compact-marquee-item" aria-hidden="true">
+                {label}
+              </span>
+            )}
+          </div>
+        </div>
+        {marquee.overflowing && <span className="compact-marquee-mist is-right" aria-hidden="true" />}
       </div>
 
       <AudioMeter bars={5} size="compact" active={media.playing} level={media.audioPeak} />
@@ -88,11 +170,62 @@ export function NowPlayingWidget({
   const [dragProgress, setDragProgress] = useState<number | null>(null);
   const [marqueePaused, setMarqueePaused] = useState(false);
   const [loadingTrack, setLoadingTrack] = useState(false);
+  const [liveElapsed, setLiveElapsed] = useState<number>(() =>
+    clampElapsed(media.elapsedSec, media.durationSec)
+  );
+  const anchorElapsedRef = useRef<number>(clampElapsed(media.elapsedSec, media.durationSec));
+  const anchorTimeRef = useRef<number>(performance.now());
+  const lastSyncKeyRef = useRef<string>("");
+  const lastBackendElapsedRef = useRef<number>(media.elapsedSec);
+  const lastPlayingRef = useRef<boolean>(media.playing);
   const prevTrackKeyRef = useRef<string>("");
   const loadingTimeoutRef = useRef<number | null>(null);
   const seekRef = useRef<HTMLDivElement | null>(null);
 
   const currentTrackKey = `${media.title}|${media.artist}`;
+  const syncTrackKey = `${media.hasSession}|${media.sourceApp}|${media.title}|${media.artist}|${Math.round(media.durationSec)}`;
+
+  useEffect(() => {
+    const incoming = clampElapsed(media.elapsedSec, media.durationSec);
+    const trackChanged = syncTrackKey !== lastSyncKeyRef.current;
+    const playingChanged = media.playing !== lastPlayingRef.current;
+    const elapsedChanged = Math.abs(media.elapsedSec - lastBackendElapsedRef.current) > 0.05;
+
+    lastSyncKeyRef.current = syncTrackKey;
+    lastPlayingRef.current = media.playing;
+    lastBackendElapsedRef.current = media.elapsedSec;
+
+    if (!media.hasSession) {
+      anchorElapsedRef.current = 0;
+      anchorTimeRef.current = performance.now();
+      setLiveElapsed(0);
+      return;
+    }
+
+    if (trackChanged || playingChanged || elapsedChanged || !media.playing) {
+      anchorElapsedRef.current = incoming;
+      anchorTimeRef.current = performance.now();
+      setLiveElapsed(incoming);
+    }
+  }, [media.hasSession, media.playing, media.elapsedSec, media.durationSec, syncTrackKey]);
+
+  useEffect(() => {
+    if (!media.hasSession || !media.playing || dragProgress !== null) return;
+    const id = window.setInterval(() => {
+      const deltaSec = Math.max(0, (performance.now() - anchorTimeRef.current) / 1000);
+      const next = clampElapsed(anchorElapsedRef.current + deltaSec, media.durationSec);
+      setLiveElapsed(next);
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [media.hasSession, media.playing, media.durationSec, dragProgress]);
+
+  const commitSeek = (targetSec: number) => {
+    const clamped = clampElapsed(targetSec, media.durationSec);
+    anchorElapsedRef.current = clamped;
+    anchorTimeRef.current = performance.now();
+    setLiveElapsed(clamped);
+    sendAction("seek", clamped);
+  };
 
   useEffect(() => {
     if (loadingTrack && media.hasSession && currentTrackKey !== prevTrackKeyRef.current) {
@@ -246,13 +379,13 @@ export function NowPlayingWidget({
     dragProgress !== null
       ? dragProgress
       : media.durationSec > 0
-      ? Math.max(0, Math.min(1, media.elapsedSec / media.durationSec))
+      ? Math.max(0, Math.min(1, liveElapsed / media.durationSec))
       : 0;
 
   const shownElapsed =
     dragProgress !== null && media.durationSec > 0
       ? dragProgress * media.durationSec
-      : media.elapsedSec;
+      : liveElapsed;
   const shownRemaining = Math.max(0, media.durationSec - shownElapsed);
 
   const computeRatioFromClientX = (clientX: number) => {
@@ -279,7 +412,7 @@ export function NowPlayingWidget({
     const ratio = computeRatioFromClientX(e.clientX);
     setDragProgress(null);
     if (media.durationSec > 0) {
-      sendAction("seek", ratio * media.durationSec);
+      commitSeek(ratio * media.durationSec);
     }
   };
 
@@ -358,8 +491,8 @@ export function NowPlayingWidget({
           onPointerUp={handlePointerUp}
           onKeyDown={(e) => {
             if (media.durationSec <= 0) return;
-            if (e.key === "ArrowRight") sendAction("seek", Math.min(media.durationSec, media.elapsedSec + 5));
-            if (e.key === "ArrowLeft") sendAction("seek", Math.max(0, media.elapsedSec - 5));
+            if (e.key === "ArrowRight") commitSeek(Math.min(media.durationSec, liveElapsed + 5));
+            if (e.key === "ArrowLeft") commitSeek(Math.max(0, liveElapsed - 5));
           }}
         >
           <div className="track">

@@ -102,38 +102,67 @@ function formatClockTime(now: Date, tz: string, use24Hour: boolean, showSeconds:
   return { digits, meridiem: use24Hour ? "" : dayPeriod };
 }
 
+const DEFAULT_CLOCK_CONFIG: ClockConfig = {
+  use24Hour: false,
+  showSeconds: false,
+  selectedIndex: 0,
+  cities: DEFAULT_CITIES,
+};
+
+let cachedClockConfig: ClockConfig | null = null;
+
+function isSameClockConfig(a: ClockConfig, b: ClockConfig): boolean {
+  if (
+    a.use24Hour !== b.use24Hour ||
+    a.showSeconds !== b.showSeconds ||
+    a.selectedIndex !== b.selectedIndex ||
+    a.cities.length !== b.cities.length
+  ) {
+    return false;
+  }
+  return a.cities.every(
+    (c, i) => c.label === b.cities[i].label && c.timeZone === b.cities[i].timeZone
+  );
+}
+
 export function ClockWidget() {
-  const [config, setConfig] = useState<ClockConfig>({
-    use24Hour: false,
-    showSeconds: false,
-    selectedIndex: 0,
-    cities: DEFAULT_CITIES,
-  });
+  const [config, setConfig] = useState<ClockConfig>(
+    () => cachedClockConfig ?? DEFAULT_CLOCK_CONFIG
+  );
   const [now, setNow] = useState(() => new Date());
   const [editingSettings, setEditingSettings] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     invoke<ClockConfig | null>("get_kv_setting", { key: "clock_config" })
       .then((saved) => {
+        if (cancelled) return;
         if (saved && Array.isArray(saved.cities) && saved.cities.length === 4) {
-          setConfig(saved);
+          cachedClockConfig = saved;
+          setConfig((prev) => (isSameClockConfig(prev, saved) ? prev : saved));
         }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     let timerId: number;
-    const scheduleTick = () => {
-      setNow(new Date());
-      const delay = 1000 - (Date.now() % 1000);
-      timerId = window.setTimeout(scheduleTick, delay);
+    const scheduleNext = () => {
+      const delay = Math.max(50, 1000 - (Date.now() % 1000));
+      timerId = window.setTimeout(() => {
+        setNow(new Date());
+        scheduleNext();
+      }, delay);
     };
-    scheduleTick();
+    scheduleNext();
     return () => window.clearTimeout(timerId);
   }, []);
 
   const updateConfig = (next: ClockConfig) => {
+    cachedClockConfig = next;
     setConfig(next);
     invoke("set_kv_setting", { key: "clock_config", value: next }).catch(() => {});
   };

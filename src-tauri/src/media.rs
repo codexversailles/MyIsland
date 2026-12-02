@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::Message;
 use windows::Foundation::TimeSpan;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackInfo,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Media::MediaPlaybackAutoRepeatMode;
@@ -85,11 +86,21 @@ pub struct WebMediaCommand {
     pub tab_id: Option<i64>,
 }
 
+#[derive(Debug, Default)]
+struct FallbackTimelineState {
+    track_key: String,
+    playing: bool,
+    anchor_pos: f64,
+    anchor_instant: Option<Instant>,
+    last_raw_pos: f64,
+}
+
 pub struct MediaEngineState {
     pub web_tabs: Mutex<HashMap<i64, WebBridgeFrame>>,
     pub artwork_cache: Mutex<HashMap<String, Option<String>>>,
     pub ws_cmd_tx: broadcast::Sender<String>,
     pub latest_snapshot: Mutex<MediaSnapshot>,
+    fallback_timeline: Mutex<FallbackTimelineState>,
 }
 
 pub type SharedMediaEngine = Arc<MediaEngineState>;
@@ -102,6 +113,7 @@ impl MediaEngineState {
             artwork_cache: Mutex::new(HashMap::new()),
             ws_cmd_tx,
             latest_snapshot: Mutex::new(MediaSnapshot::default()),
+            fallback_timeline: Mutex::new(FallbackTimelineState::default()),
         })
     }
 }
@@ -205,12 +217,25 @@ fn poll_universal_media(engine: &SharedMediaEngine) -> MediaSnapshot {
     if let Some(ref wf) = best_web {
         let smtc_non_browser_playing = best_smtc
             .as_ref()
-            .map(|s| s.playing && !is_browser_aumid(&s.source_app))
+            .map(|(s, _)| s.playing && !is_browser_aumid(&s.source_app))
             .unwrap_or(false);
 
-        if wf.playing || (!smtc_non_browser_playing && best_smtc.is_none()) || (!smtc_non_browser_playing && is_browser_smtc_match(&best_smtc, wf)) {
-            let fallback_art = best_smtc.as_ref().and_then(|s| s.artwork_url.clone());
-            return MediaSnapshot {
+        if wf.playing
+            || (!smtc_non_browser_playing && best_smtc.is_none())
+            || (!smtc_non_browser_playing
+                && is_browser_smtc_match(best_smtc.as_ref().map(|(s, _)| s), wf))
+        {
+            let fallback_art = best_smtc.as_ref().and_then(|(s, _)| s.artwork_url.clone());
+            let duration_sec = wf.duration_sec.max(0.0);
+            let mut elapsed_sec = wf.elapsed_sec.max(0.0);
+            let has_live = wf.playing && (elapsed_sec > 0.0 || duration_sec > 0.0);
+            if has_live {
+                elapsed_sec += wf.updated_at.elapsed().as_secs_f64();
+            }
+            if duration_sec > 0.0 {
+                elapsed_sec = elapsed_sec.min(duration_sec);
+            }
+            let mut snap = MediaSnapshot {
                 has_session: true,
                 source_type: "web-bridge".into(),
                 source_app: wf.site.clone(),
@@ -218,16 +243,23 @@ fn poll_universal_media(engine: &SharedMediaEngine) -> MediaSnapshot {
                 artist: wf.artist.clone(),
                 artwork_url: wf.artwork_url.clone().or(fallback_art),
                 playing: wf.playing,
-                elapsed_sec: wf.elapsed_sec,
-                duration_sec: wf.duration_sec,
+                elapsed_sec,
+                duration_sec,
                 shuffle: wf.shuffle,
                 repeat_mode: wf.repeat_mode.clone(),
                 audio_peak: if wf.playing { max_browser_peak.max(0.32) } else { 0.0 },
             };
+            if let Ok(mut tl) = engine.fallback_timeline.lock() {
+                reconcile_elapsed(&mut tl, &mut snap, has_live);
+            }
+            return snap;
         }
     }
 
-    if let Some(smtc_snap) = best_smtc {
+    if let Some((mut smtc_snap, has_live)) = best_smtc {
+        if let Ok(mut tl) = engine.fallback_timeline.lock() {
+            reconcile_elapsed(&mut tl, &mut smtc_snap, has_live);
+        }
         return smtc_snap;
     }
 
@@ -239,7 +271,7 @@ fn poll_universal_media(engine: &SharedMediaEngine) -> MediaSnapshot {
     {
         if let Some(win_title) = find_window_title_for_pid(pid) {
             let (clean_title, subtitle) = parse_window_media_title(&win_title, &app_name);
-            return MediaSnapshot {
+            let mut snap = MediaSnapshot {
                 has_session: true,
                 source_type: "wasapi-window".into(),
                 source_app: app_name,
@@ -253,10 +285,122 @@ fn poll_universal_media(engine: &SharedMediaEngine) -> MediaSnapshot {
                 repeat_mode: "off".into(),
                 audio_peak: peak,
             };
+            if let Ok(mut tl) = engine.fallback_timeline.lock() {
+                reconcile_elapsed(&mut tl, &mut snap, false);
+            }
+            return snap;
         }
     }
 
-    MediaSnapshot::default()
+    let mut empty = MediaSnapshot::default();
+    if let Ok(mut tl) = engine.fallback_timeline.lock() {
+        reconcile_elapsed(&mut tl, &mut empty, false);
+    }
+    empty
+}
+
+fn reconcile_elapsed(
+    state: &mut FallbackTimelineState,
+    snap: &mut MediaSnapshot,
+    has_live_extrapolation: bool,
+) {
+    if !snap.has_session {
+        *state = FallbackTimelineState::default();
+        return;
+    }
+
+    let track_key = format!(
+        "{}|{}|{}|{}",
+        snap.source_type, snap.source_app, snap.title, snap.artist
+    );
+    let now = Instant::now();
+    let raw_pos = snap.elapsed_sec.max(0.0);
+
+    // Track changed -> reset internal timer anchor
+    if track_key != state.track_key {
+        state.track_key = track_key;
+        state.playing = snap.playing;
+        state.last_raw_pos = raw_pos;
+        if snap.playing {
+            state.anchor_pos = raw_pos;
+            state.anchor_instant = Some(now);
+        } else {
+            state.anchor_pos = 0.0;
+            state.anchor_instant = None;
+        }
+        snap.elapsed_sec = if snap.duration_sec > 0.0 {
+            raw_pos.clamp(0.0, snap.duration_sec)
+        } else {
+            raw_pos
+        };
+        return;
+    }
+
+    // Paused -> reset fallback timer as required, preserve player-reported paused position
+    if !snap.playing {
+        state.playing = false;
+        state.anchor_pos = 0.0;
+        state.anchor_instant = None;
+        state.last_raw_pos = raw_pos;
+        snap.elapsed_sec = if snap.duration_sec > 0.0 {
+            raw_pos.clamp(0.0, snap.duration_sec)
+        } else {
+            raw_pos
+        };
+        return;
+    }
+
+    // Resumed from pause -> establish fresh anchor
+    if !state.playing {
+        state.playing = true;
+        state.anchor_pos = raw_pos;
+        state.anchor_instant = Some(now);
+        state.last_raw_pos = raw_pos;
+        snap.elapsed_sec = if snap.duration_sec > 0.0 {
+            raw_pos.clamp(0.0, snap.duration_sec)
+        } else {
+            raw_pos
+        };
+        return;
+    }
+
+    // Playing on the same track:
+    // If source is actively advancing (live LastUpdatedTime/web-bridge extrapolation with non-stuck pos),
+    // trust it and keep the anchor synced.
+    let raw_moved = (raw_pos - state.last_raw_pos).abs() >= 0.05;
+    if has_live_extrapolation && (raw_pos > 0.05 || raw_moved) {
+        let clamped = if snap.duration_sec > 0.0 {
+            raw_pos.clamp(0.0, snap.duration_sec)
+        } else {
+            raw_pos
+        };
+        state.anchor_pos = clamped;
+        state.anchor_instant = Some(now);
+        state.last_raw_pos = raw_pos;
+        snap.elapsed_sec = clamped;
+    } else if !has_live_extrapolation && raw_moved && raw_pos > 0.05 {
+        // Player pushed a new explicit Position without LastUpdatedTime (e.g. periodic update or seek)
+        let clamped = if snap.duration_sec > 0.0 {
+            raw_pos.clamp(0.0, snap.duration_sec)
+        } else {
+            raw_pos
+        };
+        state.anchor_pos = clamped;
+        state.anchor_instant = Some(now);
+        state.last_raw_pos = raw_pos;
+        snap.elapsed_sec = clamped;
+    } else {
+        // Player reports Playing with a stuck 0 (or frozen) Position -> advance via internal elapsed timer
+        let delta = state
+            .anchor_instant
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let mut computed = (state.anchor_pos + delta).max(0.0);
+        if snap.duration_sec > 0.0 {
+            computed = computed.min(snap.duration_sec);
+        }
+        snap.elapsed_sec = computed;
+    }
 }
 
 fn is_browser_aumid(source: &str) -> bool {
@@ -269,7 +413,7 @@ fn is_browser_aumid(source: &str) -> bool {
         || s.contains("opera")
 }
 
-fn is_browser_smtc_match(smtc: &Option<MediaSnapshot>, wf: &WebBridgeFrame) -> bool {
+fn is_browser_smtc_match(smtc: Option<&MediaSnapshot>, wf: &WebBridgeFrame) -> bool {
     match smtc {
         Some(s) => is_browser_aumid(&s.source_app) || s.title == wf.title,
         None => true,
@@ -279,7 +423,7 @@ fn is_browser_smtc_match(smtc: &Option<MediaSnapshot>, wf: &WebBridgeFrame) -> b
 fn query_best_smtc_session(
     engine: &SharedMediaEngine,
     peaks: &[(u32, String, String, f32)],
-) -> Option<MediaSnapshot> {
+) -> Option<(MediaSnapshot, bool)> {
     let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .ok()?
         .get()
@@ -376,34 +520,8 @@ fn query_best_smtc_session(
         .unwrap_or("off")
         .to_string();
 
-    let (elapsed_sec, duration_sec) = session
-        .GetTimelineProperties()
-        .ok()
-        .map(|tl| {
-            let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
-            let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
-            let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
-            let dur_s = ((end - start).max(0) as f64) / 10_000_000.0;
-            let mut pos_s = ((pos - start).max(0) as f64) / 10_000_000.0;
-
-            if is_playing {
-                if let Ok(updated) = tl.LastUpdatedTime() {
-                    // Windows DateTime UniversalTime is 100ns ticks since 1601-01-01
-                    let unix_diff_100ns: i64 = 116_444_736_000_000_000;
-                    let updated_unix_ms = (updated.UniversalTime - unix_diff_100ns) / 10_000;
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let delta_s = ((now_ms - updated_unix_ms).max(0) as f64) / 1000.0;
-                    if delta_s < 120.0 {
-                        pos_s += delta_s;
-                    }
-                }
-            }
-            if dur_s > 0.0 {
-                pos_s = pos_s.min(dur_s);
-            }
-            (pos_s, dur_s)
-        })
-        .unwrap_or((0.0, 0.0));
+    let (elapsed_sec, duration_sec, has_live_extrapolation) =
+        compute_smtc_timeline(&session, pb_info.as_ref(), is_playing);
 
     let art_key = format!("{}|{}|{}", source_app, title, artist);
     let artwork_url = {
@@ -430,20 +548,76 @@ fn query_best_smtc_session(
         }
     };
 
-    Some(MediaSnapshot {
-        has_session: true,
-        source_type: "smtc".into(),
-        source_app,
-        title,
-        artist,
-        artwork_url,
-        playing: is_playing,
-        elapsed_sec,
-        duration_sec,
-        shuffle,
-        repeat_mode,
-        audio_peak: if is_playing { matched_peak.max(0.3) } else { 0.0 },
-    })
+    Some((
+        MediaSnapshot {
+            has_session: true,
+            source_type: "smtc".into(),
+            source_app,
+            title,
+            artist,
+            artwork_url,
+            playing: is_playing,
+            elapsed_sec,
+            duration_sec,
+            shuffle,
+            repeat_mode,
+            audio_peak: if is_playing { matched_peak.max(0.3) } else { 0.0 },
+        },
+        has_live_extrapolation,
+    ))
+}
+
+fn compute_smtc_timeline(
+    session: &GlobalSystemMediaTransportControlsSession,
+    pb_info: Option<&GlobalSystemMediaTransportControlsSessionPlaybackInfo>,
+    is_playing: bool,
+) -> (f64, f64, bool) {
+    let Ok(tl) = session.GetTimelineProperties() else {
+        return (0.0, 0.0, false);
+    };
+
+    let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
+    let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
+    let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
+
+    let dur_s = ((end - start).max(0) as f64) / 10_000_000.0;
+    let mut pos_s = ((pos - start).max(0) as f64) / 10_000_000.0;
+
+    let rate = pb_info
+        .and_then(|p| p.PlaybackRate().ok())
+        .and_then(|r| r.Value().ok())
+        .filter(|r| r.is_finite() && *r > 0.0 && *r <= 4.0)
+        .unwrap_or(1.0);
+
+    // Only extrapolate LastUpdatedTime when the player actually populated timeline bounds or position
+    let has_timeline_data = end > start || pos > start;
+    let mut has_live_extrapolation = false;
+
+    if is_playing && has_timeline_data {
+        if let Ok(updated) = tl.LastUpdatedTime() {
+            // Windows DateTime UniversalTime is 100ns ticks since 1601-01-01 00:00:00 UTC
+            const UNIX_EPOCH_100NS: i64 = 116_444_736_000_000_000;
+            if updated.UniversalTime > UNIX_EPOCH_100NS {
+                let updated_unix_ms = (updated.UniversalTime - UNIX_EPOCH_100NS) / 10_000;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let delta_ms = now_ms - updated_unix_ms;
+                // Allow slight future clock skew (-5s) and long tracks/podcasts up to 12 hours
+                if delta_ms >= -5_000 && delta_ms <= 12 * 3600 * 1000 {
+                    let delta_s = (delta_ms.max(0) as f64) / 1000.0;
+                    pos_s += delta_s * rate;
+                    has_live_extrapolation = true;
+                }
+            }
+        }
+    }
+
+    if dur_s > 0.0 {
+        pos_s = pos_s.clamp(0.0, dur_s);
+    } else {
+        pos_s = pos_s.max(0.0);
+    }
+
+    (pos_s, dur_s, has_live_extrapolation)
 }
 
 fn read_stream_to_data_url(thumb_ref: &IRandomAccessStreamReference) -> Option<String> {
@@ -473,6 +647,17 @@ pub fn execute_media_action(
     action: &str,
     value: Option<f64>,
 ) -> Result<(), String> {
+    if action == "seek" {
+        if let Some(sec) = value {
+            if let Ok(mut tl) = engine.fallback_timeline.lock() {
+                let clamped = sec.max(0.0);
+                tl.anchor_pos = clamped;
+                tl.anchor_instant = Some(Instant::now());
+                tl.last_raw_pos = clamped;
+            }
+        }
+    }
+
     // 1. If a web-bridge tab is active, dispatch to the browser extension first
     let use_web = engine
         .latest_snapshot
@@ -516,7 +701,13 @@ pub fn execute_media_action(
                     }
                     "seek" => {
                         if let Some(sec) = value {
-                            let ticks = (sec.max(0.0) * 10_000_000.0).round() as i64;
+                            let start_ticks = session
+                                .GetTimelineProperties()
+                                .ok()
+                                .and_then(|tl| tl.StartTime().ok())
+                                .map(|t| t.Duration)
+                                .unwrap_or(0);
+                            let ticks = start_ticks + (sec.max(0.0) * 10_000_000.0).round() as i64;
                             let _ = session
                                 .TryChangePlaybackPositionAsync(ticks)
                                 .and_then(|op| op.get());

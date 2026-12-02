@@ -60,6 +60,7 @@
   display: grid;
   width: 100%;
   height: 100%;
+  overflow: visible;
 }
 
 .swap-item {
@@ -68,71 +69,66 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: visible;
+  isolation: isolate;
   will-change: opacity, transform, filter;
+}
+
+@keyframes swap-mist-out {
+  0% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  55% {
+    opacity: 0.35;
+    filter: blur(8px);
+  }
+  100% {
+    opacity: 0;
+    filter: blur(11px);
+    transform: translate3d(0, calc(var(--swap-dir, 1) * -18px), 0) scale(0.92);
+  }
+}
+
+@keyframes swap-mist-in {
+  0% {
+    opacity: 0;
+    filter: blur(11px);
+    transform: translate3d(0, calc(var(--swap-dir, 1) * 18px), 0) scale(0.92);
+  }
+  45% {
+    opacity: 0.72;
+    filter: blur(5px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 
 .swap-item.is-leaving {
   pointer-events: none !important;
-  animation: swap-stack-out 0.36s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: swap-mist-out 0.28s cubic-bezier(0.4, 0, 0.85, 1) forwards;
 }
 
 .swap-item.is-entering {
-  animation: swap-stack-in 0.42s cubic-bezier(0.16, 1, 0.3, 1) 0.05s both;
+  animation: swap-mist-in 0.34s cubic-bezier(0.16, 1, 0.3, 1) 0.02s both;
+}
+
+/* Flatten descendant compositing during swap so every child blurs uniformly with the panel */
+.swap-item.is-leaving *,
+.swap-item.is-entering * {
+  isolation: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  will-change: auto !important;
 }
 
 .widget-mist-enter {
   width: 100%;
   height: 100%;
-}
-
-/* Navisle-matched staggered blur-mist entrance (0.08s group stagger, 8px blur -> 0) */
-.widget-mist-enter > * > :nth-child(1) {
-  animation: widget-mist-in 0.28s cubic-bezier(0.2, 0, 0.1, 1) 0ms both;
-}
-
-.widget-mist-enter > * > :nth-child(2) {
-  animation: widget-mist-in 0.28s cubic-bezier(0.2, 0, 0.1, 1) 80ms both;
-}
-
-.widget-mist-enter > * > :nth-child(3) {
-  animation: widget-mist-in 0.28s cubic-bezier(0.2, 0, 0.1, 1) 160ms both;
-}
-
-.widget-mist-enter > * > :nth-child(4) {
-  animation: widget-mist-in 0.28s cubic-bezier(0.2, 0, 0.1, 1) 240ms both;
-}
-
-.widget-mist-enter > * > :nth-child(5) {
-  animation: widget-mist-in 0.28s cubic-bezier(0.2, 0, 0.1, 1) 320ms both;
-}
-
-.widget-mist-enter .clock-part > :nth-child(1) {
-  animation: widget-mist-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) 0ms both;
-}
-.widget-mist-enter .clock-part > :nth-child(2) {
-  animation: widget-mist-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) 60ms both;
-}
-.widget-mist-enter .clock-part > :nth-child(3) {
-  animation: widget-mist-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) 120ms both;
-}
-.widget-mist-enter .clock-side {
-  animation: widget-mist-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) 150ms both;
-}
-
-.widget-mist-enter .mixer-channel:nth-child(1) {
-  animation: widget-mist-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) 70ms both;
-}
-.widget-mist-enter .mixer-channel:nth-child(2) {
-  animation: widget-mist-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) 105ms both;
-}
-.widget-mist-enter .mixer-channel:nth-child(3) {
-  animation: widget-mist-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) 140ms both;
-}
-.widget-mist-enter .mixer-channel:nth-child(4) {
-  animation: widget-mist-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) 175ms both;
-}
-.widget-mist-enter .mixer-channel:nth-child(5) {
-  animation: widget-mist-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) 210ms both;
 }
 
 /* Remove focus outline highlight on Volume Mixer rotary knob & vertical faders */
@@ -1250,6 +1246,135 @@
 .marquee-fade-end {
   mask-image: linear-gradient(to right, #000 82%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, #000 82%, transparent 100%);
+}
+
+/* Closed-State Music Pill Blur-Mist Marquee */
+.compact-media-row {
+  gap: 6px;
+}
+
+.compact-marquee-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.compact-marquee-viewport.is-overflowing {
+  justify-content: flex-start;
+}
+
+.compact-marquee-mask {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.compact-marquee-viewport.is-overflowing .compact-marquee-mask {
+  justify-content: flex-start;
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.22) 6px,
+    rgba(0, 0, 0, 0.86) 14px,
+    #000 20px,
+    #000 calc(100% - 20px),
+    rgba(0, 0, 0, 0.86) calc(100% - 14px),
+    rgba(0, 0, 0, 0.22) calc(100% - 6px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.22) 6px,
+    rgba(0, 0, 0, 0.86) 14px,
+    #000 20px,
+    #000 calc(100% - 20px),
+    rgba(0, 0, 0, 0.86) calc(100% - 14px),
+    rgba(0, 0, 0, 0.22) calc(100% - 6px),
+    transparent 100%
+  );
+}
+
+.compact-marquee-mist {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 18px;
+  pointer-events: none;
+  z-index: 2;
+  backdrop-filter: blur(2.5px);
+  -webkit-backdrop-filter: blur(2.5px);
+}
+
+.compact-marquee-mist.is-left {
+  left: 0;
+  background: linear-gradient(
+    to right,
+    var(--island-surface) 0%,
+    rgba(10, 10, 10, 0.72) 42%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.65) 45%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.65) 45%, transparent 100%);
+}
+
+.compact-marquee-mist.is-right {
+  right: 0;
+  background: linear-gradient(
+    to left,
+    var(--island-surface) 0%,
+    rgba(10, 10, 10, 0.72) 42%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.65) 45%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.65) 45%, transparent 100%);
+}
+
+.compact-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.compact-marquee-viewport.is-overflowing .compact-marquee-track {
+  padding-left: 16px;
+  animation: compact-marquee-loop var(--marquee-duration, 9s) linear infinite;
+}
+
+.compact-marquee-item {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.compact-marquee-viewport.is-overflowing .compact-marquee-item {
+  padding-right: var(--marquee-gap, 28px);
+}
+
+@keyframes compact-marquee-loop {
+  0%,
+  12% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(calc(-1 * var(--marquee-loop-px, 120px)), 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-marquee-viewport.is-overflowing .compact-marquee-track {
+    animation: none;
+    padding-left: 4px;
+  }
 }
 
 /* Widget 0: Clock */

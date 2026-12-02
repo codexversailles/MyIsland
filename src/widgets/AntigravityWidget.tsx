@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowCounterClockwise,
@@ -14,39 +14,34 @@ import {
   RocketLaunch,
   Sparkle,
   Stop,
-  Terminal,
   X,
 } from "@phosphor-icons/react";
 import { AudioMeter } from "../components/AudioMeter";
 import { GoogleAuthStatus } from "./GmailWidget";
-import "../styles/agy-swarm.css";
+import "../styles/agy-cli.css";
 
 export interface AgentOption {
   label: string;
   description: string;
 }
 
-export interface SwarmMemberInfo {
-  name: string;
-  role: string; // "coordinator" | "worker"
-  state: "working" | "waiting" | "stopped" | "killed";
-  task: string;
-}
+export type CliEventKind =
+  | "read"
+  | "edit"
+  | "run"
+  | "search"
+  | "think"
+  | "plan"
+  | "sync"
+  | "ok"
+  | "cmd";
 
-export interface SwarmMessageInfo {
+export interface CliEvent {
+  id: string;
   seq: number;
-  from: string;
-  to: string;
-  snippet: string;
-  isDone: boolean;
-  kind: string;
-}
-
-export interface SwarmSnapshot {
-  active: boolean;
-  title: string;
-  members: SwarmMemberInfo[];
-  recentMessages: SwarmMessageInfo[];
+  kind: CliEventKind;
+  verb: string;
+  text: string;
 }
 
 export interface AntigravitySnapshot {
@@ -66,7 +61,8 @@ export interface AntigravitySnapshot {
   canStop: boolean;
   canRevert: boolean;
   activityLines?: string[];
-  swarm?: SwarmSnapshot | null;
+  cliEvents?: CliEvent[];
+  runId?: number;
 }
 
 export const EMPTY_ANTIGRAVITY_SNAPSHOT: AntigravitySnapshot = {
@@ -86,13 +82,179 @@ export const EMPTY_ANTIGRAVITY_SNAPSHOT: AntigravitySnapshot = {
   canStop: false,
   canRevert: false,
   activityLines: [],
-  swarm: null,
+  cliEvents: [],
+  runId: 0,
 };
+
+const MAX_VISIBLE_CLI_LINES = 5;
+const MAX_PENDING_QUEUE = 14;
 
 function formatElapsed(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function verbKindClass(ev: CliEvent): string {
+  if (ev.verb.toUpperCase() === "ERR") return "kind-err";
+  return `kind-${ev.kind}`;
+}
+
+function parseFallbackActivityLines(lines: string[]): CliEvent[] {
+  return lines.map((raw, idx) => {
+    const trimmed = raw.trim();
+    const match = trimmed.match(/^(READ|EDIT|RUN|FIND|THINK|PLAN|SYNC|OK|ERR|TOOL)\s+(.+)$/i);
+    if (match) {
+      const verb = match[1].toUpperCase();
+      const text = match[2].trim();
+      const kindMap: Record<string, CliEventKind> = {
+        READ: "read",
+        EDIT: "edit",
+        RUN: "run",
+        FIND: "search",
+        THINK: "think",
+        PLAN: "plan",
+        SYNC: "sync",
+        OK: "ok",
+        ERR: "ok",
+        TOOL: "cmd",
+      };
+      return {
+        id: `line-${idx}-${verb}-${text}`,
+        seq: idx + 1,
+        kind: kindMap[verb] ?? "cmd",
+        verb,
+        text,
+      };
+    }
+    const isCli = trimmed.startsWith("$");
+    const clean = trimmed.replace(/^[$~]\s*/, "");
+    return {
+      id: `line-${idx}-${clean}`,
+      seq: idx + 1,
+      kind: isCli ? "run" : "think",
+      verb: isCli ? "RUN" : "THINK",
+      text: clean,
+    };
+  });
+}
+
+function useLiveCliStream(
+  status: AntigravitySnapshot["status"],
+  runId: number | undefined,
+  conversationId: string,
+  cliEvents: CliEvent[] | undefined,
+  activityLines: string[] | undefined
+) {
+  const [visible, setVisible] = useState<CliEvent[]>([]);
+  const [totalOps, setTotalOps] = useState(0);
+
+  const queueRef = useRef<CliEvent[]>([]);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const timerRef = useRef<number | null>(null);
+  const runKeyRef = useRef<string>("");
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const resetAll = () => {
+    clearTimer();
+    queueRef.current = [];
+    seenIdsRef.current.clear();
+    setVisible([]);
+    setTotalOps(0);
+  };
+
+  // Cleanup timer on unmount
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // Immediately clear all CLI lines & pending queue when work is done (idle) or asking
+    if (status !== "working") {
+      runKeyRef.current = "";
+      resetAll();
+      return;
+    }
+
+    const nextRunKey = `${runId ?? 0}:${conversationId}`;
+    if (runKeyRef.current !== nextRunKey) {
+      runKeyRef.current = nextRunKey;
+      resetAll();
+    }
+
+    const source: CliEvent[] =
+      cliEvents && cliEvents.length > 0
+        ? cliEvents
+        : activityLines && activityLines.length > 0
+          ? parseFallbackActivityLines(activityLines)
+          : [];
+
+    if (source.length === 0) return;
+
+    const unseen = source
+      .filter((ev) => !seenIdsRef.current.has(ev.id))
+      .sort((a, b) => a.seq - b.seq);
+
+    if (unseen.length === 0) return;
+
+    const isInitialSeed = seenIdsRef.current.size === 0;
+    unseen.forEach((ev) => seenIdsRef.current.add(ev.id));
+    setTotalOps(seenIdsRef.current.size);
+
+    if (isInitialSeed && unseen.length > 4) {
+      // Joined mid-run: show 2 recent context lines immediately, then briskly flash in the newest 4
+      const immediateSeed = unseen.slice(-6, -4);
+      const staggerTail = unseen.slice(-4);
+      setVisible(immediateSeed);
+      queueRef.current = staggerTail;
+    } else {
+      queueRef.current.push(...unseen);
+      if (queueRef.current.length > MAX_PENDING_QUEUE) {
+        queueRef.current = queueRef.current.slice(-MAX_PENDING_QUEUE);
+      }
+    }
+
+    const scheduleNext = () => {
+      if (queueRef.current.length === 0) {
+        timerRef.current = null;
+        return;
+      }
+      const cadenceMs = queueRef.current.length >= 4 ? 125 : 165;
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        const next = queueRef.current.shift();
+        if (next) {
+          setVisible((prev) => [...prev, next].slice(-MAX_VISIBLE_CLI_LINES));
+        }
+        if (queueRef.current.length > 0) {
+          scheduleNext();
+        }
+      }, cadenceMs);
+    };
+
+    if (timerRef.current === null && queueRef.current.length > 0) {
+      const first = queueRef.current.shift();
+      if (first) {
+        setVisible((prev) => [...prev, first].slice(-MAX_VISIBLE_CLI_LINES));
+      }
+      if (queueRef.current.length > 0) {
+        scheduleNext();
+      }
+    }
+  }, [status, runId, conversationId, cliEvents, activityLines]);
+
+  return { visible, totalOps };
 }
 
 const AGY_WORKING_PHASES = [
@@ -112,448 +274,6 @@ function PhaseIcon({ kind, anim }: { kind: (typeof AGY_WORKING_PHASES)[number]["
     return <Sparkle size={13} weight="fill" color="var(--island-accent)" className={cls} />;
   }
   return <RocketLaunch size={13} weight="fill" color="var(--island-accent)" className={cls} />;
-}
-
-function SwarmBeeIcon({ size = 14 }: { size?: number }) {
-  return (
-    <span className="agy-bee-compact" aria-hidden="true">
-      <svg width={size} height={size} viewBox="0 0 18 18" fill="none">
-        <ellipse
-          cx="8.1"
-          cy="5.9"
-          rx="2.5"
-          ry="1.7"
-          fill="rgba(255, 255, 255, 0.72)"
-          className="agy-bee-wing-l"
-        />
-        <ellipse
-          cx="10.4"
-          cy="5.8"
-          rx="2.3"
-          ry="1.6"
-          fill="rgba(255, 255, 255, 0.86)"
-          className="agy-bee-wing-r"
-        />
-        <ellipse cx="9.2" cy="10.4" rx="5.2" ry="3.6" fill="#ffb340" />
-        <rect x="6.5" y="7.1" width="1.5" height="6.6" rx="0.7" fill="#1e1508" />
-        <rect x="9.6" y="7" width="1.5" height="6.8" rx="0.7" fill="#1e1508" />
-        <circle cx="13.2" cy="9.7" r="0.85" fill="#1e1508" />
-        <path d="M4.2 10.4L2.5 10.8L4.2 11.4Z" fill="#1e1508" />
-      </svg>
-    </span>
-  );
-}
-
-interface HiveNodeSlot {
-  member: SwarmMemberInfo;
-  y: number;
-  right: number;
-  anchorX: number;
-  anchorY: number;
-}
-
-interface BeeFlight {
-  id: string;
-  path: string;
-  dur: string;
-  begin: string;
-  isDone: boolean;
-  isAmbient?: boolean;
-}
-
-const WORKER_ARC_SLOTS: Record<number, Array<{ y: number; right: number }>> = {
-  1: [{ y: 41, right: 14 }],
-  2: [
-    { y: 24, right: 14 },
-    { y: 58, right: 14 },
-  ],
-  3: [
-    { y: 16, right: 22 },
-    { y: 41, right: 8 },
-    { y: 66, right: 22 },
-  ],
-  4: [
-    { y: 14, right: 22 },
-    { y: 32, right: 8 },
-    { y: 50, right: 8 },
-    { y: 68, right: 22 },
-  ],
-  5: [
-    { y: 11, right: 24 },
-    { y: 26, right: 10 },
-    { y: 41, right: 6 },
-    { y: 56, right: 10 },
-    { y: 71, right: 24 },
-  ],
-};
-
-function shortAgentName(name: string): string {
-  const clean = name.replace(/^@/, "").trim();
-  if (!clean) return "agent";
-  if (clean === "coordinator") return "coord";
-  return clean.length > 13 ? `${clean.slice(0, 12)}…` : clean;
-}
-
-function buildCurvePath(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  bend: number
-): string {
-  const mx = (x1 + x2) / 2;
-  const my = (y1 + y2) / 2 + bend;
-  const cy = Math.max(8, Math.min(74, my));
-  return `M ${x1.toFixed(1)},${y1.toFixed(1)} Q ${mx.toFixed(1)},${cy.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`;
-}
-
-function SwarmHiveView({
-  swarm,
-  onTogglePrompt,
-  onJump,
-}: {
-  swarm: SwarmSnapshot;
-  onTogglePrompt: () => void;
-  onJump: () => void;
-}) {
-  const messages = swarm.recentMessages ?? [];
-  const cyclePool = useMemo(() => messages.slice(-3), [messages]);
-  const latestSeq = messages.length > 0 ? messages[messages.length - 1].seq : -1;
-  const lastSeqRef = useRef(latestSeq);
-  const [bubbleIdx, setBubbleIdx] = useState(() =>
-    Math.max(0, cyclePool.length - 1)
-  );
-
-  // Jump immediately to the newest message whenever a higher seq arrives
-  useEffect(() => {
-    if (latestSeq !== lastSeqRef.current) {
-      lastSeqRef.current = latestSeq;
-      setBubbleIdx(Math.max(0, cyclePool.length - 1));
-    } else if (bubbleIdx >= cyclePool.length) {
-      setBubbleIdx(Math.max(0, cyclePool.length - 1));
-    }
-  }, [latestSeq, cyclePool.length, bubbleIdx]);
-
-  // Gently cycle through the last 3 messages every 4.5s
-  useEffect(() => {
-    if (cyclePool.length <= 1) return;
-    const id = window.setInterval(() => {
-      setBubbleIdx((prev) => (prev + 1) % cyclePool.length);
-    }, 4500);
-    return () => window.clearInterval(id);
-  }, [cyclePool.length]);
-
-  const activeMessage =
-    cyclePool.length > 0
-      ? cyclePool[Math.min(bubbleIdx, cyclePool.length - 1)]
-      : null;
-
-  const { coordinator, workerSlots, workingCount, totalAgents } = useMemo(() => {
-    const coord =
-      swarm.members.find((m) => m.role === "coordinator" || m.name === "coordinator") ?? {
-        name: "coordinator",
-        role: "coordinator",
-        state: "working" as const,
-        task: "",
-      };
-
-    const allWorkers = swarm.members.filter(
-      (m) => m.role !== "coordinator" && m.name !== "coordinator"
-    );
-    const liveWorkers = allWorkers.filter((m) => m.state !== "killed");
-    const chosen = (liveWorkers.length > 0 ? liveWorkers : allWorkers).slice(0, 5);
-    const layout = WORKER_ARC_SLOTS[chosen.length] ?? [];
-
-    const slots: HiveNodeSlot[] = chosen.map((member, idx) => {
-      const slot = layout[idx] ?? { y: 41, right: 12 };
-      const approxWidth = Math.min(96, Math.max(54, member.name.length * 5.6 + 22));
-      return {
-        member,
-        y: slot.y,
-        right: slot.right,
-        anchorX: Math.max(194, 328 - slot.right - approxWidth - 3),
-        anchorY: slot.y,
-      };
-    });
-
-    const working = liveWorkers.filter((m) => m.state === "working").length;
-    const agents = liveWorkers.length > 0 ? liveWorkers.length : Math.max(1, swarm.members.length);
-
-    return {
-      coordinator: coord,
-      workerSlots: slots,
-      workingCount: working,
-      totalAgents: agents,
-    };
-  }, [swarm.members]);
-
-  const flights = useMemo<BeeFlight[]>(() => {
-    const coordAnchor = { x: 76, y: 41 };
-    const anchorByName = new Map<string, { x: number; y: number }>();
-    anchorByName.set("coordinator", coordAnchor);
-    anchorByName.set(coordinator.name, coordAnchor);
-    workerSlots.forEach((slot) => {
-      anchorByName.set(slot.member.name, { x: slot.anchorX, y: slot.anchorY });
-    });
-
-    const fallbackWorker = workerSlots[0]
-      ? { x: workerSlots[0].anchorX, y: workerSlots[0].anchorY }
-      : { x: 256, y: 41 };
-
-    const resolveAnchor = (name: string, preferWorker: boolean) => {
-      const clean = name.replace(/^@/, "").trim();
-      if (anchorByName.has(clean)) return anchorByName.get(clean)!;
-      return preferWorker ? fallbackWorker : coordAnchor;
-    };
-
-    const result: BeeFlight[] = [];
-    const seenPairs = new Set<string>();
-
-    // 1. Latest 1-2 messages drive direct from -> to bee flights
-    const latestTwo = messages.slice(-2).reverse();
-    latestTwo.forEach((msg, idx) => {
-      const fromKey = msg.from || "coordinator";
-      const toKey = msg.to && msg.to !== "all" ? msg.to : workerSlots[0]?.member.name ?? "coordinator";
-      const pairKey = `${fromKey}->${toKey}`;
-      if (seenPairs.has(pairKey) || fromKey === toKey) return;
-      seenPairs.add(pairKey);
-
-      const start = resolveAnchor(fromKey, false);
-      const end = resolveAnchor(toKey, true);
-      const bend = idx % 2 === 0 ? -15 : 15;
-      result.push({
-        id: `msg-${msg.seq}`,
-        path: buildCurvePath(start.x, start.y, end.x, end.y, bend),
-        dur: `${(2.35 + idx * 0.45).toFixed(2)}s`,
-        begin: `${(idx * 0.65).toFixed(2)}s`,
-        isDone: msg.isDone,
-      });
-    });
-
-    // 2. Continuous gentle flights from coordinator to currently working workers
-    workerSlots.forEach((slot, idx) => {
-      if (result.length >= 4) return;
-      if (slot.member.state !== "working") return;
-      const pairKey = `coordinator->${slot.member.name}`;
-      if (seenPairs.has(pairKey)) return;
-      seenPairs.add(pairKey);
-
-      const bend = slot.y < 41 ? -12 : slot.y > 41 ? 12 : -14;
-      result.push({
-        id: `work-${slot.member.name}`,
-        path: buildCurvePath(coordAnchor.x, coordAnchor.y, slot.anchorX, slot.anchorY, bend),
-        dur: `${(2.8 + (idx % 3) * 0.55).toFixed(2)}s`,
-        begin: `${((idx + 1) * 0.5).toFixed(2)}s`,
-        isDone: false,
-      });
-    });
-
-    // 3. Calm ambient patrol bee if hive is active but no flights queued
-    if (result.length === 0) {
-      result.push({
-        id: "ambient-patrol",
-        path: buildCurvePath(coordAnchor.x, coordAnchor.y, fallbackWorker.x, fallbackWorker.y, -13),
-        dur: "3.4s",
-        begin: "0s",
-        isDone: false,
-        isAmbient: true,
-      });
-    }
-
-    return result;
-  }, [coordinator.name, workerSlots, messages]);
-
-  const highlightFrom = activeMessage?.from?.replace(/^@/, "") ?? "";
-  const highlightTo = activeMessage?.to?.replace(/^@/, "") ?? "";
-
-  return (
-    <div className="agy-swarm-view" onClick={(e) => e.stopPropagation()}>
-      {/* Top Mini Header (22px) */}
-      <div className="agy-swarm-header">
-        <div className="agy-swarm-title-cluster">
-          <span className="agy-swarm-hex-dot" />
-          <span className="agy-swarm-title" title={swarm.title || "Live Swarm"}>
-            {swarm.title || "Live Swarm"}
-          </span>
-        </div>
-
-        <div className="agy-swarm-header-right">
-          <span className={`agy-swarm-badge ${workingCount === 0 ? "is-calm" : ""}`.trim()}>
-            {workingCount > 0 ? `${workingCount} working` : `${totalAgents} agents`}
-          </span>
-          <button
-            type="button"
-            className="agy-swarm-icon-btn"
-            aria-label="Switch to Prompt view"
-            title="Switch to Prompt view"
-            onClick={onTogglePrompt}
-          >
-            <Terminal size={11} weight="bold" />
-          </button>
-          <button
-            type="button"
-            className="agy-swarm-icon-btn"
-            aria-label="Go to Antigravity"
-            title="Go to Antigravity"
-            onClick={onJump}
-          >
-            <ArrowSquareOut size={11} weight="bold" />
-          </button>
-        </div>
-      </div>
-
-      {/* Animated Hive Stage (82px) */}
-      <div className="agy-hive-stage" aria-label="Live swarm hive visualization">
-        <svg
-          className="agy-hive-svg"
-          viewBox="0 0 328 82"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <defs>
-            <pattern
-              id="agy-honeycomb-grid"
-              width="18"
-              height="15.6"
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d="M9 0 L18 4.5 L18 11.1 L9 15.6 L0 11.1 L0 4.5 Z"
-                fill="none"
-                stroke="#ffb340"
-                strokeOpacity="0.06"
-                strokeWidth="0.7"
-              />
-            </pattern>
-          </defs>
-
-          <rect width="328" height="82" fill="url(#agy-honeycomb-grid)" />
-
-          {/* Curved flight trails + animated bees */}
-          {flights.map((flight) => (
-            <g key={flight.id}>
-              <path
-                d={flight.path}
-                className={`agy-flight-trail ${flight.isDone ? "is-done" : ""} ${
-                  flight.isAmbient ? "is-ambient" : ""
-                }`.trim()}
-              />
-              <g>
-                <animateMotion
-                  dur={flight.dur}
-                  begin={flight.begin}
-                  repeatCount="indefinite"
-                  rotate="auto"
-                  path={flight.path}
-                />
-                {/* Ambient warm glow */}
-                <circle
-                  cx="0"
-                  cy="0"
-                  r="5.6"
-                  fill={flight.isDone ? "rgba(100, 210, 160, 0.22)" : "rgba(255, 179, 64, 0.24)"}
-                />
-                {/* Fluttering translucent wings hinged at thorax */}
-                <g>
-                  <animateTransform
-                    attributeName="transform"
-                    type="rotate"
-                    values="-26 0 -0.8; 16 0 -0.8; -26 0 -0.8"
-                    dur="0.16s"
-                    repeatCount="indefinite"
-                  />
-                  <ellipse
-                    cx="-0.9"
-                    cy="-3.1"
-                    rx="2.2"
-                    ry="1.15"
-                    fill="rgba(255, 255, 255, 0.82)"
-                  />
-                </g>
-                <g>
-                  <animateTransform
-                    attributeName="transform"
-                    type="rotate"
-                    values="26 0 0.8; -16 0 0.8; 26 0 0.8"
-                    dur="0.16s"
-                    repeatCount="indefinite"
-                  />
-                  <ellipse
-                    cx="-0.9"
-                    cy="3.1"
-                    rx="2.2"
-                    ry="1.15"
-                    fill="rgba(255, 255, 255, 0.76)"
-                  />
-                </g>
-                {/* Golden-amber bee body + stripes */}
-                <ellipse cx="0" cy="0" rx="3.8" ry="2.25" fill="#ffb340" />
-                <rect x="-1.9" y="-2.1" width="1.05" height="4.2" rx="0.45" fill="#1a1207" />
-                <rect x="0.3" y="-2.15" width="1.05" height="4.3" rx="0.45" fill="#1a1207" />
-                <circle cx="2.6" cy="-0.45" r="0.55" fill="#1a1207" />
-              </g>
-            </g>
-          ))}
-        </svg>
-
-        {/* Coordinator Pill (left) */}
-        <div
-          className={`agy-hive-node is-coordinator is-${coordinator.state} ${
-            highlightFrom === coordinator.name || highlightTo === coordinator.name
-              ? "is-highlighted"
-              : ""
-          }`.trim()}
-          title={coordinator.task || coordinator.name}
-        >
-          <span className="agy-hive-dot" />
-          <span className="agy-hive-node-name">{shortAgentName(coordinator.name)}</span>
-        </div>
-
-        {/* Worker Pills (curved right-side hive arc) */}
-        {workerSlots.map((slot) => {
-          const isHighlighted =
-            highlightFrom === slot.member.name || highlightTo === slot.member.name;
-          return (
-            <div
-              key={slot.member.name}
-              className={`agy-hive-node is-worker is-${slot.member.state} ${
-                isHighlighted ? "is-highlighted" : ""
-              }`.trim()}
-              style={{ top: slot.y, right: slot.right }}
-              title={slot.member.task || `${slot.member.name} (${slot.member.state})`}
-            >
-              <span className="agy-hive-dot" />
-              <span className="agy-hive-node-name">{shortAgentName(slot.member.name)}</span>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Popup Conversation Speech Bubble (32px) */}
-      {activeMessage ? (
-        <div
-          key={activeMessage.seq}
-          className={`agy-swarm-bubble ${activeMessage.isDone ? "is-done" : ""}`.trim()}
-        >
-          <span className={`agy-swarm-route ${activeMessage.isDone ? "is-done" : ""}`.trim()}>
-            {activeMessage.isDone && <Check size={9} weight="bold" />}
-            <span>
-              {shortAgentName(activeMessage.from)}
-              {activeMessage.to ? ` → ${shortAgentName(activeMessage.to)}` : ""}
-            </span>
-          </span>
-          <span className="agy-swarm-snippet">{activeMessage.snippet}</span>
-        </div>
-      ) : (
-        <div className="agy-swarm-bubble">
-          <span className="agy-swarm-route">hive</span>
-          <span className="agy-swarm-snippet is-empty">
-            Swarm active · listening for worker updates…
-          </span>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function CompactAntigravityRow({
@@ -592,41 +312,6 @@ export function CompactAntigravityRow({
         <span className="t-compact clip" style={{ maxWidth: 152 }}>
           Antigravity has a question
         </span>
-      </div>
-    );
-  }
-
-  if (state.swarm?.active) {
-    const activeWorkers = state.swarm.members.filter(
-      (m) => m.role !== "coordinator" && m.name !== "coordinator" && m.state !== "killed"
-    ).length;
-    const activeCount =
-      activeWorkers > 0
-        ? activeWorkers
-        : state.swarm.members.filter((m) => m.state !== "killed").length;
-
-    if (vertical) {
-      return (
-        <div
-          className="side-compact-col"
-          title={`Swarm · ${activeCount} active`}
-        >
-          <SwarmBeeIcon size={14} />
-          <AudioMeter bars={3} size="compact" active level={0.68} />
-          <span className="side-handle" />
-        </div>
-      );
-    }
-
-    return (
-      <div key="agy-swarm-pill" className="compact-row compact-mist-enter">
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-          <SwarmBeeIcon size={14} />
-          <span className="t-compact clip" style={{ maxWidth: 124 }}>
-            Swarm · {activeCount} active
-          </span>
-        </span>
-        <AudioMeter bars={3} size="compact" active level={0.68} />
       </div>
     );
   }
@@ -671,15 +356,14 @@ export function AntigravityWidget({
   const [localError, setLocalError] = useState<string | null>(null);
   const [copiedReply, setCopiedReply] = useState(false);
   const [hooksConnectedBanner, setHooksConnectedBanner] = useState(false);
-  const [showPromptView, setShowPromptView] = useState(false);
 
-  const swarmActive = Boolean(state.swarm?.active);
-
-  useEffect(() => {
-    if (!swarmActive) {
-      setShowPromptView(false);
-    }
-  }, [swarmActive]);
+  const { visible: liveCliEvents, totalOps } = useLiveCliStream(
+    state.status,
+    state.runId,
+    state.conversationId,
+    state.cliEvents,
+    state.activityLines
+  );
 
   if (!googleAuth.connected) {
     return (
@@ -709,6 +393,10 @@ export function AntigravityWidget({
       </div>
     );
   }
+
+  const showWorkspaceBadge =
+    Boolean(state.workspaceName) &&
+    state.workspaceName.trim().toLowerCase() !== "antigravity";
 
   const jumpToWorkspace = () => {
     invoke("jump_to_antigravity", {
@@ -839,103 +527,99 @@ export function AntigravityWidget({
     );
   }
 
-  if (state.swarm?.active && !showPromptView) {
-    return (
-      <SwarmHiveView
-        swarm={state.swarm}
-        onTogglePrompt={() => setShowPromptView(true)}
-        onJump={jumpToWorkspace}
-      />
-    );
-  }
-
   if (state.status === "working") {
+    const renderedEvents: CliEvent[] =
+      liveCliEvents.length > 0
+        ? liveCliEvents
+        : [
+            {
+              id: "cli-bootstrap",
+              seq: 0,
+              kind: "sync",
+              verb: "SYNC",
+              text: state.focusText || "Connecting to workspace stream…",
+            },
+          ];
+
     return (
-      <div className="agent-view" onClick={(e) => e.stopPropagation()}>
-        <div className="agent-header">
-          <div className="agent-title-cluster">
-            <span className="t-title">Antigravity</span>
+      <div className="agy-cli-view" onClick={(e) => e.stopPropagation()}>
+        <div className="agy-cli-header">
+          <div className="agy-cli-title-cluster">
+            <span className="agy-cli-pulse-dot" />
+            <span className="t-title" style={{ fontSize: 14 }}>
+              Antigravity
+            </span>
             <AudioMeter bars={3} size="expanded" active level={0.72} />
+            {showWorkspaceBadge && (
+              <span className="agy-cli-workspace-pill" title={state.workspaceName}>
+                {state.workspaceName}
+              </span>
+            )}
           </div>
 
           <div className="tool-actions">
-            {state.swarm?.active && (
-              <button
-                type="button"
-                className="agy-swarm-return-btn"
-                aria-label="Return to Live Swarm Hive"
-                title="Return to Live Swarm Hive"
-                onClick={() => setShowPromptView(false)}
-              >
-                <span className="agy-swarm-hex-dot" style={{ width: 6, height: 6 }} />
-                <span>Hive</span>
-              </button>
-            )}
             {state.canStop && (
               <button
                 type="button"
-                className="island-button"
-                style={{
-                  width: 30,
-                  height: 30,
-                  background: "rgba(255, 69, 58, 0.22)",
-                  color: "var(--island-unread)",
-                }}
+                className="agy-cli-icon-btn is-stop"
                 aria-label="Stop Gemini"
                 title="Stop Gemini"
                 onClick={() => {
                   invoke("stop_antigravity_prompt").catch((err) => setLocalError(String(err)));
                 }}
               >
-                <Stop size={14} weight="fill" />
+                <Stop size={12} weight="fill" />
               </button>
             )}
 
             <button
               type="button"
-              className="island-button"
-              style={{ width: 30, height: 30, background: "var(--island-card)" }}
+              className="agy-cli-icon-btn"
               aria-label="Go to Antigravity"
               title="Go to Antigravity"
               onClick={jumpToWorkspace}
             >
-              <ArrowSquareOut size={14} weight="bold" />
+              <ArrowSquareOut size={12} weight="bold" />
             </button>
           </div>
         </div>
 
-        <div className="t-body clip" style={{ color: "var(--island-text)", fontSize: 11.5 }}>
-          {state.focusText}
-        </div>
-
-        <div className="agy-trace is-active" aria-hidden="true">
-          {(state.activityLines && state.activityLines.length > 0
-            ? state.activityLines.slice(-3)
-            : ["~ Tracing workspace context", "$ agy · synthesizing next step"]
-          ).map((line, i, arr) => {
-            const isCli = line.startsWith("$");
-            const cleanText = line.replace(/^[$~]\s*/, "");
-            const isLatest = i === arr.length - 1;
+        <div className="agy-cli-terminal" aria-live="polite" aria-label="Live Antigravity CLI stream">
+          {renderedEvents.map((ev, idx, arr) => {
+            const age = arr.length - 1 - idx;
+            const isLatest = age === 0;
+            const rowClass = isLatest ? "is-latest" : `is-age-${Math.min(age, 4)}`;
             return (
               <div
-                key={`${i}-${line}`}
-                className={`agy-trace-line ${isCli ? "is-cli" : "is-thought"} ${isLatest ? "is-latest" : ""}`.trim()}
+                key={ev.id}
+                className={`agy-cli-row ${rowClass} ${verbKindClass(ev)}`.trim()}
               >
-                <span className="agy-trace-glyph">{isCli ? "▸" : "◈"}</span>
-                <span className="agy-trace-text">{cleanText}</span>
-                {isLatest && <span className="agy-trace-cursor" />}
+                <span className={`agy-cli-verb ${verbKindClass(ev)}`.trim()}>
+                  {ev.verb}
+                </span>
+                <span className="agy-cli-text">{ev.text}</span>
+                {isLatest && <span className="agy-cli-cursor" />}
               </div>
             );
           })}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span className="t-time tabular">{formatElapsed(state.elapsedSec)}</span>
-          {state.stepProgress && (
-            <span className="t-zone" style={{ color: "var(--island-accent)" }}>
-              Steps {state.stepProgress}
-            </span>
-          )}
+        <div className="agy-cli-footer">
+          <div className="agy-cli-footer-left">
+            <span className="agy-cli-elapsed">{formatElapsed(state.elapsedSec)}</span>
+            {state.focusText && (
+              <span className="agy-cli-focus" title={state.focusText}>
+                {state.focusText}
+              </span>
+            )}
+          </div>
+
+          <div className="agy-cli-footer-right">
+            {totalOps > 0 && <span className="agy-cli-ops">{totalOps} ops</span>}
+            {state.stepProgress && (
+              <span className="agy-cli-steps">Steps {state.stepProgress}</span>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -948,8 +632,7 @@ export function AntigravityWidget({
       <div className="agent-header">
         <div className="agent-title-cluster">
           <span className="t-title">Antigravity</span>
-          {state.workspaceName &&
-            state.workspaceName.trim().toLowerCase() !== "antigravity" && (
+          {showWorkspaceBadge && (
             <span
               style={{
                 background: "var(--island-card)",
@@ -966,18 +649,6 @@ export function AntigravityWidget({
         </div>
 
         <div className="tool-actions">
-          {state.swarm?.active && (
-            <button
-              type="button"
-              className="agy-swarm-return-btn"
-              aria-label="Return to Live Swarm Hive"
-              title="Return to Live Swarm Hive"
-              onClick={() => setShowPromptView(false)}
-            >
-              <span className="agy-swarm-hex-dot" style={{ width: 6, height: 6 }} />
-              <span>Hive</span>
-            </button>
-          )}
           {state.canRevert && (
             <button
               type="button"
@@ -1058,9 +729,11 @@ export function AntigravityWidget({
         </div>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column", justifyContent: "center" }}>
+      <div className="agy-idle-body">
         {shownError ? (
-          <span style={{ fontSize: 11.5, lineHeight: "15px", color: "var(--island-amber)" }}>{shownError}</span>
+          <span style={{ fontSize: 11.5, lineHeight: "15px", color: "var(--island-amber)" }}>
+            {shownError}
+          </span>
         ) : hooksConnectedBanner ? (
           <span style={{ fontSize: 11.5, lineHeight: "15px", color: "var(--island-accent)" }}>
             Lifecycle hooks linked in ~/.gemini/config/hooks.json
@@ -1080,27 +753,20 @@ export function AntigravityWidget({
             {state.lastReply}
           </div>
         ) : (
-          <div className="agy-trace" aria-hidden="true">
-            {(state.activityLines && state.activityLines.length > 0
-              ? state.activityLines.slice(-3)
-              : [
-                  `~ ${state.connected ? state.focusText : "Ready in workspace"}`,
-                  "$ agy --print · standing by",
-                ]
-            ).map((line, i, arr) => {
-              const isCli = line.startsWith("$");
-              const cleanText = line.replace(/^[$~]\s*/, "");
-              const isLatest = i === arr.length - 1;
-              return (
-                <div
-                  key={`${i}-${line}`}
-                  className={`agy-trace-line ${isCli ? "is-cli" : "is-thought"} ${isLatest ? "is-latest" : ""}`.trim()}
-                >
-                  <span className="agy-trace-glyph">{isCli ? "▸" : "◈"}</span>
-                  <span className="agy-trace-text">{cleanText}</span>
-                </div>
-              );
-            })}
+          <div className="agy-idle-ready">
+            <span
+              className={`agy-idle-ready-dot ${state.connected ? "" : "is-offline"}`.trim()}
+            />
+            <div className="agy-idle-ready-copy">
+              <span className="agy-idle-ready-title">
+                {state.connected ? "Ready" : "Standing by"}
+              </span>
+              <span className="agy-idle-ready-sub">
+                {state.connected
+                  ? "Ask Gemini anything below"
+                  : "Send a prompt or open Antigravity"}
+              </span>
+            </div>
           </div>
         )}
       </div>

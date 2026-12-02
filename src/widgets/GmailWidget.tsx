@@ -73,8 +73,10 @@ function friendlyGoogleError(raw: string): string {
   return raw.length > 110 ? `${raw.slice(0, 110)}…` : raw;
 }
 
+let cachedGmailMessages: GmailMessage[] = [];
+
 export function GmailWidget({ auth, onAuthChange }: GmailWidgetProps) {
-  const [messages, setMessages] = useState<GmailMessage[]>([]);
+  const [messages, setMessages] = useState<GmailMessage[]>(cachedGmailMessages);
   const [filterUnread, setFilterUnread] = useState(false);
   const [loading, setLoading] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -91,6 +93,7 @@ export function GmailWidget({ auth, onAuthChange }: GmailWidgetProps) {
     setErrorMsg(null);
     invoke<GmailMessage[]>("get_gmail_inbox")
       .then((list) => {
+        cachedGmailMessages = list;
         setMessages(list);
         setLoading(false);
       })
@@ -424,6 +427,8 @@ export function GmailWidget({ auth, onAuthChange }: GmailWidgetProps) {
             aria-label="Disconnect Gmail"
             title="Sign out"
             onClick={() => {
+              cachedGmailMessages = [];
+              setMessages([]);
               invoke<GoogleAuthStatus>("disconnect_google_account")
                 .then(onAuthChange)
                 .catch(() => {});
@@ -450,9 +455,19 @@ export function GmailWidget({ auth, onAuthChange }: GmailWidgetProps) {
         ) : errorMsg ? (
           <div className="state-banner">
             <span style={{ color: "var(--island-amber)", maxWidth: 265 }}>{errorMsg}</span>
-            <button type="button" className="noise-chip" onClick={loadInbox}>
-              Retry
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button type="button" className="noise-chip" onClick={loadInbox}>
+                Retry
+              </button>
+              <button
+                type="button"
+                className="noise-chip"
+                disabled={connecting}
+                onClick={handleStartOAuth}
+              >
+                {connecting ? "Signing in…" : "Reconnect"}
+              </button>
+            </div>
           </div>
         ) : visibleMessages.length === 0 ? (
           <div className="state-banner">

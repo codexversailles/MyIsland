@@ -38,29 +38,73 @@ import {
   EMPTY_ANTIGRAVITY_SNAPSHOT,
 } from "./widgets/AntigravityWidget";
 
+interface WidgetSwapState {
+  active: WidgetIndex;
+  leaving: WidgetIndex | null;
+  dir: 1 | -1;
+  seq: number;
+}
+
+const SWAP_DURATION_MS = 420;
+
+function computeSwapDir(from: WidgetIndex, to: WidgetIndex): 1 | -1 {
+  if (from === 9 && to === 0) return 1;
+  if (from === 0 && to === 9) return -1;
+  return to > from ? 1 : -1;
+}
+
 export function App() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
-  const [activeWidget, setActiveWidget] = useState<WidgetIndex>(0);
-  const [leavingWidget, setLeavingWidget] = useState<WidgetIndex | null>(null);
-  const [swapDir, setSwapDir] = useState<1 | -1>(1);
+  const [swap, setSwap] = useState<WidgetSwapState>({
+    active: 0,
+    leaving: null,
+    dir: 1,
+    seq: 0,
+  });
+  const activeWidget = swap.active;
+  const activeWidgetRef = useRef<WidgetIndex>(0);
+  const swapSeqRef = useRef(0);
   const swapTimerRef = useRef<number | null>(null);
   const [dock, setDock] = useState<DockPosition>({ edge: "top", offsetRatio: 500 });
 
-  const selectWidget = useCallback(
-    (next: WidgetIndex) => {
-      if (next === activeWidget) return;
-      setSwapDir(next > activeWidget ? 1 : -1);
-      setLeavingWidget(activeWidget);
-      setActiveWidget(next);
-      if (swapTimerRef.current) window.clearTimeout(swapTimerRef.current);
-      swapTimerRef.current = window.setTimeout(() => {
-        setLeavingWidget(null);
-      }, 360);
-    },
-    [activeWidget]
-  );
+  const jumpToWidget = useCallback((next: WidgetIndex) => {
+    if (swapTimerRef.current) {
+      window.clearTimeout(swapTimerRef.current);
+      swapTimerRef.current = null;
+    }
+    activeWidgetRef.current = next;
+    swapSeqRef.current += 1;
+    setSwap({ active: next, leaving: null, dir: 1, seq: swapSeqRef.current });
+  }, []);
+
+  const selectWidget = useCallback((next: WidgetIndex) => {
+    const prev = activeWidgetRef.current;
+    if (next === prev) return;
+    const dir = computeSwapDir(prev, next);
+    const nextSeq = swapSeqRef.current + 1;
+    activeWidgetRef.current = next;
+    swapSeqRef.current = nextSeq;
+
+    if (swapTimerRef.current) {
+      window.clearTimeout(swapTimerRef.current);
+    }
+    setSwap({ active: next, leaving: prev, dir, seq: nextSeq });
+
+    swapTimerRef.current = window.setTimeout(() => {
+      swapTimerRef.current = null;
+      setSwap((curr) => (curr.seq === nextSeq ? { ...curr, leaving: null } : curr));
+    }, SWAP_DURATION_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (swapTimerRef.current) {
+        window.clearTimeout(swapTimerRef.current);
+      }
+    };
+  }, []);
 
   const [media, setMedia] = useState<MediaSnapshot>(EMPTY_MEDIA_SNAPSHOT);
   const [focus, setFocus] = useState<FocusState>(INITIAL_FOCUS_STATE);
@@ -189,6 +233,11 @@ export function App() {
       setFocus((p) => (p.noiseMenuOpen ? { ...p, noiseMenuOpen: false } : p));
     }
     if (!isExpanded) {
+      if (swapTimerRef.current) {
+        window.clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = null;
+      }
+      setSwap((curr) => (curr.leaving !== null ? { ...curr, leaving: null } : curr));
       invoke("set_keyboard_focus", { enabled: false }).catch(() => {});
     }
   }, [isExpanded, activeWidget]);
@@ -211,13 +260,13 @@ export function App() {
       // Jump straight to the widget owning the compact live activity when clicked
       if (compactKind === "toast" || compactKind === "inbox-unread") {
         setActiveToast(null);
-        setActiveWidget(4);
+        jumpToWidget(4);
       } else if (compactKind === "antigravity-asking" || compactKind === "antigravity-working") {
-        setActiveWidget(9);
+        jumpToWidget(9);
       } else if (compactKind === "focus-running") {
-        setActiveWidget(2);
+        jumpToWidget(2);
       } else if (compactKind === "media-playing") {
-        setActiveWidget(1);
+        jumpToWidget(1);
       }
       setIsExpanded(true);
     } else {
@@ -375,31 +424,27 @@ export function App() {
     }
   };
 
+  const isSwapping = swap.leaving !== null && swap.leaving !== swap.active;
+
   const expandedContent = (
     <div
       className="swap-stage"
-      style={{ ["--swap-dir" as string]: swapDir }}
+      style={{ ["--swap-dir" as string]: swap.dir }}
     >
-      {leavingWidget !== null && leavingWidget !== activeWidget && (
+      {isSwapping && swap.leaving !== null && (
         <div
-          key={`leave-${leavingWidget}-${activeWidget}`}
+          key={`leave-${swap.seq}`}
           className="swap-item is-leaving"
           aria-hidden="true"
         >
-          {renderWidget(leavingWidget)}
+          {renderWidget(swap.leaving)}
         </div>
       )}
       <div
-        key={`active-${activeWidget}`}
-        className={`swap-item ${
-          isExpanded
-            ? leavingWidget !== null
-              ? "is-entering widget-mist-enter"
-              : "widget-mist-enter"
-            : ""
-        }`.trim()}
+        key={`active-${swap.active}-${swap.seq}`}
+        className={`swap-item ${isExpanded && isSwapping ? "is-entering" : ""}`.trim()}
       >
-        {renderWidget(activeWidget)}
+        {renderWidget(swap.active)}
       </div>
     </div>
   );
