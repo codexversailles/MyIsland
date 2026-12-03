@@ -1,4 +1,4 @@
-import { DockEdge, DockPosition } from "./useIslandSpring";
+import { DockPosition } from "./useIslandSpring";
 
 export const STAGE_W = 460;
 export const STAGE_H = 280;
@@ -47,48 +47,21 @@ export function dockToS(dock: DockPosition, m: PerimeterMetrics): number {
   return clamp(m.sTL + ax, m.sTL + 40, m.sTR - 40);
 }
 
-/** Repel rest positions away from sharp top corners onto whichever side s leans toward. */
+/** Lock rest positions strictly onto the top edge of the monitor. */
 export function repelCornerTarget(s: number, m: PerimeterMetrics): number {
-  const minS = STAGE_H / 2;
-  const maxS = m.sMax - STAGE_H / 2;
-  let out = clamp(s, minS, maxS);
-
-  if (Math.abs(out - m.sTL) < CORNER_DEAD_ZONE) {
-    out = out < m.sTL ? m.sTL - CORNER_DEAD_ZONE : m.sTL + 140;
-  }
-  if (Math.abs(out - m.sTR) < CORNER_DEAD_ZONE) {
-    out = out <= m.sTR ? m.sTR - 140 : m.sTR + CORNER_DEAD_ZONE;
-  }
-  return clamp(out, minS, maxS);
+  const minTopS = m.sTL + STAGE_W / 2;
+  const maxTopS = m.sTR - STAGE_W / 2;
+  return clamp(s, minTopS, maxTopS);
 }
 
-/** Convert a settled perimeter coordinate s back into a DockPosition. */
+/** Convert a settled perimeter coordinate s back into a top-locked DockPosition. */
 export function sToDock(s: number, m: PerimeterMetrics): DockPosition {
   const settled = repelCornerTarget(s, m);
-  let edge: DockEdge = "top";
-  let offsetRatio = 500;
-
-  if (settled < m.sTL) {
-    edge = "left";
-    const ay = m.sTL - settled;
-    const usable = Math.max(1, m.monHeight - STAGE_H - BOTTOM_GUARD);
-    const winY = clamp(ay - STAGE_H / 2, 0, usable);
-    offsetRatio = Math.round((winY / usable) * 1000);
-  } else if (settled > m.sTR) {
-    edge = "right";
-    const ay = settled - m.sTR;
-    const usable = Math.max(1, m.monHeight - STAGE_H - BOTTOM_GUARD);
-    const winY = clamp(ay - STAGE_H / 2, 0, usable);
-    offsetRatio = Math.round((winY / usable) * 1000);
-  } else {
-    edge = "top";
-    const ax = settled - m.sTL;
-    const usable = Math.max(1, m.monWidth - STAGE_W);
-    const winX = clamp(ax - STAGE_W / 2, 0, usable);
-    offsetRatio = Math.round((winX / usable) * 1000);
-  }
-
-  return { edge, offsetRatio: clamp(offsetRatio, 0, 1000), cornerBend: 0 };
+  const ax = settled - m.sTL;
+  const usable = Math.max(1, m.monWidth - STAGE_W);
+  const winX = clamp(ax - STAGE_W / 2, 0, usable);
+  const offsetRatio = Math.round((winX / usable) * 1000);
+  return { edge: "top", offsetRatio: clamp(offsetRatio, 0, 1000), cornerBend: 0 };
 }
 
 /** Quantize a target s to the exact pixel-aligned s of its final DockPosition so handoff has 0px shift. */
@@ -97,23 +70,11 @@ export function snapSToExactDock(s: number, m: PerimeterMetrics): { dock: DockPo
   return { dock, exactS: dockToS(dock, m) };
 }
 
-/** Project global monitor-relative logical cursor (mx, my) onto the 3-edge perimeter (never bottom). */
-export function projectCursorToS(mx: number, my: number, m: PerimeterMetrics): number {
-  const yMax = m.usableH - STAGE_H / 2;
-  const yClamped = clamp(my, 0, yMax);
-  const xClamped = clamp(mx, 0, m.monWidth);
-
-  const dTop = Math.max(0, my);
-  const dLeft = Math.max(0, mx);
-  const dRight = Math.max(0, m.monWidth - mx);
-
-  if (dTop <= dLeft && dTop <= dRight) {
-    return m.sTL + xClamped;
-  }
-  if (dLeft <= dRight) {
-    return clamp(m.sTL - yClamped, STAGE_H / 2, m.sTL);
-  }
-  return clamp(m.sTR + yClamped, m.sTR, m.sMax - STAGE_H / 2);
+/** Project global monitor-relative logical cursor (mx, my) strictly onto the top edge. */
+export function projectCursorToS(mx: number, _my: number, m: PerimeterMetrics): number {
+  const minTopS = m.sTL + STAGE_W / 2;
+  const maxTopS = m.sTR - STAGE_W / 2;
+  return clamp(m.sTL + mx, minTopS, maxTopS);
 }
 
 /** Compute clamped 460x280 logical window origin (winX, winY) that keeps perimeter point s inside viewport. */
@@ -317,7 +278,7 @@ export function buildFlowingBlobPath(
     };
   }
 
-  // Case C: Pure Top Edge
+  // Case C: Pure Top Edge (G2-continuous corners)
   if (s1 >= m.sTL && s2 <= m.sTR) {
     const xL = clamp(s1 - m.sTL - winX, ear + 2, STAGE_W - 24);
     const xR = clamp(s2 - m.sTL - winX, xL + 24, STAGE_W - ear - 2);
@@ -326,18 +287,29 @@ export function buildFlowingBlobPath(
     const rL = Math.min(13.5, hL * 0.45, (xR - xL) * 0.32);
     const rR = Math.min(13.5, hR * 0.45, (xR - xL) * 0.32);
 
+    const eYL = Math.min(ear * 1.1, hL * 0.44);
+    const eYR = Math.min(ear * 1.1, hR * 0.44);
+    const sxL = Math.min((xR - xL) * 0.38, rL * 1.32);
+    const syL = Math.min(hL - eYL, rL * 1.32);
+    const mL = Math.min(sxL, syL) * 0.22189;
+    const sxR = Math.min((xR - xL) * 0.38, rR * 1.32);
+    const syR = Math.min(hR - eYR, rR * 1.32);
+    const mR = Math.min(sxR, syR) * 0.22189;
+
     const head = bleed
       ? `M ${f(xL - ear)} -4 L ${f(xR + ear)} -4 L ${f(xR + ear)} 0`
       : `M ${f(xL - ear)} 0 L ${f(xR + ear)} 0`;
 
     const path = [
       head,
-      `C ${f(xR + ear * 0.33)} 0 ${f(xR)} ${f(ear * 0.33)} ${f(xR)} ${f(Math.min(ear, hR * 0.42))}`,
-      `L ${f(xR)} ${f(hR - rR)}`,
-      `C ${f(xR)} ${f(hR - rR * 0.42)} ${f(xR - rR * 0.42)} ${f(hR)} ${f(xR - rR)} ${f(hR)}`,
-      `C ${f((xL + xR) * 0.5 + (xR - xL) * 0.16)} ${f(hR)} ${f((xL + xR) * 0.5 - (xR - xL) * 0.16)} ${f(hL)} ${f(xL + rL)} ${f(hL)}`,
-      `C ${f(xL + rL * 0.42)} ${f(hL)} ${f(xL)} ${f(hL - rL * 0.42)} ${f(xL)} ${f(hL - rL)}`,
-      `L ${f(xL)} ${f(Math.min(ear, hL * 0.42))}`,
+      `C ${f(xR + ear * 0.33)} 0 ${f(xR)} ${f(ear * 0.33)} ${f(xR)} ${f(eYR)}`,
+      `L ${f(xR)} ${f(hR - syR)}`,
+      `C ${f(xR)} ${f(hR - syR * 0.58)} ${f(xR)} ${f(hR - 2 * mR)} ${f(xR - mR)} ${f(hR - mR)}`,
+      `C ${f(xR - 2 * mR)} ${f(hR)} ${f(xR - sxR * 0.58)} ${f(hR)} ${f(xR - sxR)} ${f(hR)}`,
+      `C ${f((xL + xR) * 0.5 + (xR - xL) * 0.14)} ${f(hR)} ${f((xL + xR) * 0.5 - (xR - xL) * 0.14)} ${f(hL)} ${f(xL + sxL)} ${f(hL)}`,
+      `C ${f(xL + sxL * 0.58)} ${f(hL)} ${f(xL + 2 * mL)} ${f(hL)} ${f(xL + mL)} ${f(hL - mL)}`,
+      `C ${f(xL)} ${f(hL - 2 * mL)} ${f(xL)} ${f(hL - syL * 0.58)} ${f(xL)} ${f(hL - syL)}`,
+      `L ${f(xL)} ${f(eYL)}`,
       `C ${f(xL)} ${f(ear * 0.33)} ${f(xL - ear * 0.33)} 0 ${f(xL - ear)} 0`,
       `Z`,
     ].join(" ");

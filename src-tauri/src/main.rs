@@ -3,6 +3,7 @@
 mod antigravity_bridge;
 mod audio;
 mod clipboard;
+mod detach;
 mod fullscreen;
 mod google_auth;
 mod hit_test;
@@ -24,6 +25,11 @@ use audio::{
 use clipboard::{
     paste_clip, spawn_clipboard_listener, write_text_to_clipboard, ClipboardController,
     SharedClipboardController,
+};
+use detach::{
+    begin_detach_session, configure_detach_window, disable_dwm_transitions, hide_detach_window,
+    restore_island_after_detach, resume_island_perimeter_drag, update_detach_interaction,
+    DetachStartPayload, DetachState, ResumePerimeterPayload, SharedDetachState,
 };
 use fullscreen::spawn_fullscreen_watcher;
 use google_auth::{
@@ -48,6 +54,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 struct ManagedState {
     geom: SharedOverlayGeometry,
     hit: SharedHitTestState,
+    detach: SharedDetachState,
     storage: SharedStorage,
     clipboard_ctrl: SharedClipboardController,
     media_engine: SharedMediaEngine,
@@ -95,8 +102,67 @@ fn set_target_monitor(
         .get_webview_window("island")
         .ok_or_else(|| "Missing island window".to_string())?;
     let desc = configure_overlay_window(&win, &state.geom, monitor_index)?;
+    hide_detach_window(&app, &state.detach);
+    let _ = app.emit_to("island", "island://detach-hidden", false);
+    if let Some(dwin) = app.get_webview_window("detach-stage") {
+        let _ = configure_detach_window(&dwin, &state.geom, &state.detach);
+    }
     let _ = state.storage.set_setting("monitor_index", &monitor_index);
     Ok(desc)
+}
+
+#[tauri::command]
+fn start_detach_session(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+    payload: DetachStartPayload,
+) -> Result<(), String> {
+    begin_detach_session(&app, &state.geom, &state.detach, payload)
+}
+
+#[tauri::command]
+fn confirm_detach_visible(app: AppHandle) {
+    let _ = app.emit_to("island", "island://detach-hidden", true);
+}
+
+#[tauri::command]
+fn update_detach_mode(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+    dragging: bool,
+    interactive_rect: Option<HitRegion>,
+    allow_outside_dismiss: bool,
+) {
+    update_detach_interaction(
+        &app,
+        &state.detach,
+        dragging,
+        interactive_rect,
+        allow_outside_dismiss,
+    );
+}
+
+#[tauri::command]
+fn finish_detach_to_island(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+    dock: Option<DockPosition>,
+) -> Result<(), String> {
+    restore_island_after_detach(&app, &state.geom, &state.storage, dock)
+}
+
+#[tauri::command]
+fn hide_detach_stage(app: AppHandle, state: State<'_, ManagedState>) {
+    hide_detach_window(&app, &state.detach);
+}
+
+#[tauri::command]
+fn resume_perimeter_drag(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+    payload: ResumePerimeterPayload,
+) -> Result<(), String> {
+    resume_island_perimeter_drag(&app, &state.geom, &state.hit, payload)
 }
 
 #[tauri::command]
@@ -147,11 +213,17 @@ fn save_dock_position(
     let win = app
         .get_webview_window("island")
         .ok_or_else(|| "Missing island window".to_string())?;
+    dock.edge = "top".into();
     dock.corner_bend = 0;
     let mon_idx = state.geom.lock().map(|g| g.monitor_index).unwrap_or(0);
     apply_overlay_dock(&win, &state.geom, mon_idx, dock.clone())?;
     let _ = state.storage.set_setting("dock_position", &dock);
     Ok(dock)
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -492,6 +564,7 @@ fn main() {
     let storage = AppStorage::init().expect("Failed to initialize SQLite storage");
     let shared_geom: SharedOverlayGeometry = Arc::new(Mutex::new(OverlayGeometry::default()));
     let shared_hit: SharedHitTestState = Arc::new(Mutex::new(HitTestState::default()));
+    let shared_detach: SharedDetachState = Arc::new(Mutex::new(DetachState::default()));
     let clipboard_ctrl = ClipboardController::new();
     let media_engine = MediaEngineState::new();
     let agy_bridge = AntigravityBridgeState::new();
@@ -508,6 +581,7 @@ fn main() {
 
     let setup_geom = shared_geom.clone();
     let setup_hit = shared_hit.clone();
+    let setup_detach = shared_detach.clone();
     let setup_storage = storage.clone();
     let setup_clip = clipboard_ctrl.clone();
     let setup_media = media_engine.clone();
@@ -517,6 +591,7 @@ fn main() {
         .manage(ManagedState {
             geom: shared_geom,
             hit: shared_hit,
+            detach: shared_detach,
             storage,
             clipboard_ctrl,
             media_engine,
@@ -525,18 +600,34 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             if let Some(win) = app.get_webview_window("island") {
+                disable_dwm_transitions(&win);
                 let _ = configure_overlay_window(&win, &setup_geom, saved_monitor);
+            }
+            if let Some(dwin) = app.get_webview_window("detach-stage") {
+                let _ = configure_detach_window(&dwin, &setup_geom, &setup_detach);
             }
 
             // Retry tray registration briefly if launched at Windows boot before Explorer shell finishes
             for _ in 0..8 {
-                if tray::setup_system_tray(&handle, setup_geom.clone(), setup_storage.clone()).is_ok() {
+                if tray::setup_system_tray(
+                    &handle,
+                    setup_geom.clone(),
+                    setup_detach.clone(),
+                    setup_storage.clone(),
+                )
+                .is_ok()
+                {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
 
-            spawn_hit_test_loop(handle.clone(), setup_geom.clone(), setup_hit.clone());
+            spawn_hit_test_loop(
+                handle.clone(),
+                setup_geom.clone(),
+                setup_hit.clone(),
+                setup_detach.clone(),
+            );
             spawn_clipboard_listener(handle.clone(), setup_storage.clone(), setup_clip.clone());
             spawn_inbox_listener(handle.clone(), setup_storage.clone());
             spawn_media_engine(handle.clone(), setup_media.clone());
@@ -550,12 +641,19 @@ fn main() {
             set_keyboard_focus,
             list_monitors,
             set_target_monitor,
+            start_detach_session,
+            confirm_detach_visible,
+            update_detach_mode,
+            finish_detach_to_island,
+            hide_detach_stage,
+            resume_perimeter_drag,
             get_dock_position,
             get_perimeter_ctx,
             get_cursor_logical,
             set_overlay_window_pos,
             set_drag_active,
             save_dock_position,
+            quit_app,
             get_kv_setting,
             set_kv_setting,
             list_notes,

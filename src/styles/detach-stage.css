@@ -1,0 +1,74 @@
+/* Full-monitor transparent WebGL2 SDF canvas & detached blank shell */
+.detach-stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+}
+
+.detach-gl-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  background: transparent;
+}
+
+/* Transparent interactive/a11y shell synced 1:1 over the continuous WebGL matte canvas (zero shadow seam) */
+.detach-canvas-shell {
+  position: fixed;
+  border: 0;
+  outline: none;
+  background: transparent;
+  border-radius: 34px;
+  pointer-events: auto;
+}
+
+.detach-canvas-shell:focus-visible {
+  outline: 1.5px solid var(--island-accent);
+  outline-offset: 2px;
+}
+
+/* Reduced-motion path bypasses WebGL liquid morphs and renders directly as a clean shadowless CSS shell */
+.detach-canvas-shell.is-reduced-enter,
+.detach-canvas-shell.is-reduced-exit {
+  background: var(--island-surface);
+  box-shadow: none;
+  will-change: opacity, transform;
+}
+
+.detach-canvas-shell.is-reduced-enter {
+  animation: detach-reduced-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.detach-canvas-shell.is-reduced-exit {
+  pointer-events: none;
+  animation: detach-reduced-out 0.16s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes detach-reduced-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes detach-reduced-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}

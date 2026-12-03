@@ -51,18 +51,31 @@ function buildTopPath(
   h: number,
   e: number,
   r: number,
-  progress: number,
+  _progress: number,
   bleed: boolean,
   bend = 0
 ): string {
+  if (h <= 0.25 || w <= 2) return "";
+
   const xL = TOP_CX - w / 2;
   const xR = TOP_CX + w / 2;
-  const rc = 0.5522847 + (0.67 - 0.5522847) * Math.max(0, Math.min(1, progress));
-  const rcInv = 1 - rc;
   const eL = Math.max(4, e + (bend < 0 ? Math.abs(bend) * 0.16 : 0));
   const eR = Math.max(4, e + (bend > 0 ? bend * 0.16 : 0));
-  const rL = Math.min(h * 0.49, r + (bend < 0 ? Math.abs(bend) * 0.08 : 0));
-  const rR = Math.min(h * 0.49, r + (bend > 0 ? bend * 0.08 : 0));
+
+  // True 2-segment G2-continuous corners & bezel ears (zero curvature at straight-edge tangents)
+  const eYL = Math.min(eL * 1.15, h * 0.48);
+  const eYR = Math.min(eR * 1.15, h * 0.48);
+  const meL = Math.min(eL, eYL) * 0.22189;
+  const meR = Math.min(eR, eYR) * 0.22189;
+
+  const rL = r + (bend < 0 ? Math.abs(bend) * 0.08 : 0);
+  const rR = r + (bend > 0 ? bend * 0.08 : 0);
+  const sxL = Math.min(w * 0.42, rL * 1.32);
+  const syL = Math.min(h - eYL, rL * 1.32);
+  const mL = Math.min(sxL, syL) * 0.22189;
+  const sxR = Math.min(w * 0.42, rR * 1.32);
+  const syR = Math.min(h - eYR, rR * 1.32);
+  const mR = Math.min(sxR, syR) * 0.22189;
 
   const head = bleed
     ? [`M ${f(xL - eL)} -4`, `L ${f(xR + eR)} -4`, `L ${f(xR + eR)} 0`]
@@ -70,13 +83,21 @@ function buildTopPath(
 
   return [
     ...head,
-    `C ${f(xR + eR - eR * 0.67)} 0 ${f(xR)} ${f(eR * 0.33)} ${f(xR)} ${f(eR)}`,
-    `L ${f(xR)} ${f(h - rR)}`,
-    `C ${f(xR)} ${f(h - rR * rcInv)} ${f(xR - rR * rcInv)} ${f(h)} ${f(xR - rR)} ${f(h)}`,
-    `L ${f(xL + rL)} ${f(h)}`,
-    `C ${f(xL + rL * rcInv)} ${f(h)} ${f(xL)} ${f(h - rL * rcInv)} ${f(xL)} ${f(h - rL)}`,
-    `L ${f(xL)} ${f(eL)}`,
-    `C ${f(xL)} ${f(eL * 0.33)} ${f(xL - eL + eL * 0.67)} 0 ${f(xL - eL)} 0`,
+    // Top-right G2 concave ear
+    `C ${f(xR + eR * 0.58)} 0 ${f(xR + 2 * meR)} 0 ${f(xR + meR)} ${f(meR)}`,
+    `C ${f(xR)} ${f(2 * meR)} ${f(xR)} ${f(eYR * 0.58)} ${f(xR)} ${f(eYR)}`,
+    `L ${f(xR)} ${f(h - syR)}`,
+    // Bottom-right G2 continuous corner
+    `C ${f(xR)} ${f(h - syR * 0.58)} ${f(xR)} ${f(h - 2 * mR)} ${f(xR - mR)} ${f(h - mR)}`,
+    `C ${f(xR - 2 * mR)} ${f(h)} ${f(xR - sxR * 0.58)} ${f(h)} ${f(xR - sxR)} ${f(h)}`,
+    `L ${f(xL + sxL)} ${f(h)}`,
+    // Bottom-left G2 continuous corner
+    `C ${f(xL + sxL * 0.58)} ${f(h)} ${f(xL + 2 * mL)} ${f(h)} ${f(xL + mL)} ${f(h - mL)}`,
+    `C ${f(xL)} ${f(h - 2 * mL)} ${f(xL)} ${f(h - syL * 0.58)} ${f(xL)} ${f(h - syL)}`,
+    `L ${f(xL)} ${f(eYL)}`,
+    // Top-left G2 concave ear
+    `C ${f(xL)} ${f(eYL * 0.58)} ${f(xL)} ${f(2 * meL)} ${f(xL - meL)} ${f(meL)}`,
+    `C ${f(xL - 2 * meL)} 0 ${f(xL - eL * 0.58)} 0 ${f(xL - eL)} 0`,
     `Z`,
   ].join(" ");
 }
@@ -192,7 +213,9 @@ export function useIslandSpring(
   hoverNudge: boolean,
   edge: DockEdge,
   isFlowing: boolean,
-  seedRef?: MutableRefObject<SpringSeed | null>
+  seedRef?: MutableRefObject<SpringSeed | null>,
+  userHidden = false,
+  pullRevealDepth: number | null = null
 ) {
   const fillPathRef = useRef<SVGPathElement | null>(null);
   const shadowPathRef = useRef<SVGPathElement | null>(null);
@@ -221,7 +244,7 @@ export function useIslandSpring(
   const prevEdgeRef = useRef<DockEdge>(edge);
 
   useEffect(() => {
-    // While the 1D perimeter physics engine is actively painting the liquid blob, pause static edge springs
+    // While the 1D top-edge drag physics engine is actively painting the liquid pill, pause static springs
     if (isFlowing) {
       springsRef.current.b.val = 1;
       springsRef.current.b.target = 1;
@@ -234,10 +257,35 @@ export function useIslandSpring(
 
     let targetW = base.w;
     let targetH = base.h;
-    const targetE = base.e;
-    const targetR = base.r;
+    let targetE = base.e;
+    let targetR = base.r;
+    let targetP = base.expandProgress;
+    let targetB = 0;
 
-    if (variant !== "expanded" && hoverNudge) {
+    if (userHidden) {
+      targetP = 0;
+      targetB = 1;
+      if (pullRevealDepth !== null) {
+        const pullFrac = Math.max(0, Math.min(1, (pullRevealDepth - 8) / 26));
+        const eased = 1 - Math.pow(1 - pullFrac, 3);
+        targetW = 122 + (base.w - 122) * eased;
+        targetH = Math.max(6, Math.min(base.h + 8, pullRevealDepth));
+        targetE = 24 + (base.e - 24) * pullFrac;
+        targetR = 18 + (base.r - 18) * pullFrac;
+      } else if (hoverNudge) {
+        // Sleek curved obsidian bump peeking gently out of top edge when cursor touches y <= 6px
+        targetW = 122;
+        targetH = 8;
+        targetE = 24;
+        targetR = 18;
+      } else {
+        // Completely swallowed by top screen edge (0px visible)
+        targetW = 110;
+        targetH = 0;
+        targetE = 22;
+        targetR = 12;
+      }
+    } else if (variant !== "expanded" && hoverNudge) {
       targetW += isSide ? 4 : 10;
       targetH += isSide ? 8 : 2;
     }
@@ -251,51 +299,43 @@ export function useIslandSpring(
       springsRef.current.h = { val: sd.h, vel: 0, target: targetH };
       springsRef.current.e = { val: sd.e, vel: 0, target: targetE };
       springsRef.current.r = { val: sd.r, vel: 0, target: targetR };
-      springsRef.current.p = { val: base.expandProgress, vel: 0, target: base.expandProgress };
-      springsRef.current.b = { val: 1, vel: 0, target: 0 };
+      springsRef.current.p = { val: targetP, vel: 0, target: targetP };
+      springsRef.current.b = { val: 1, vel: 0, target: targetB };
     } else if (prevEdgeRef.current !== edge) {
       prevEdgeRef.current = edge;
       springsRef.current.w = { val: targetW, vel: 0, target: targetW };
       springsRef.current.h = { val: targetH, vel: 0, target: targetH };
       springsRef.current.e = { val: targetE, vel: 0, target: targetE };
       springsRef.current.r = { val: targetR, vel: 0, target: targetR };
-      springsRef.current.p = { val: base.expandProgress, vel: 0, target: base.expandProgress };
-      springsRef.current.b.target = 0;
+      springsRef.current.p = { val: targetP, vel: 0, target: targetP };
+      springsRef.current.b.target = targetB;
     } else {
       springsRef.current.w.target = targetW;
       springsRef.current.h.target = targetH;
       springsRef.current.e.target = targetE;
       springsRef.current.r.target = targetR;
-      springsRef.current.p.target = base.expandProgress;
-      springsRef.current.b.target = 0;
+      springsRef.current.p.target = targetP;
+      springsRef.current.b.target = targetB;
     }
 
-    // Push accurate logical hit region for Top, Left, or Right edge on unified 460x280 stage
-    const hitRegion =
-      edge === "top"
-        ? {
-            x: TOP_CX - targetW / 2 - targetE,
-            y: 0,
-            width: targetW + targetE * 2,
-            height: targetH + (variant === "expanded" ? 14 : 6),
-          }
-        : edge === "left"
-        ? {
-            x: 0,
-            y: SIDE_CY - targetH / 2 - targetE,
-            width: targetW + (variant === "expanded" ? 14 : 6),
-            height: targetH + targetE * 2,
-          }
-        : {
-            x: SIDE_W - targetW - (variant === "expanded" ? 14 : 6),
-            y: SIDE_CY - targetH / 2 - targetE,
-            width: targetW + (variant === "expanded" ? 14 : 6),
-            height: targetH + targetE * 2,
-          };
+    // Push accurate logical hit region: when hidden, keep only a whisper-thin top-edge sensor (expands while peeking)
+    const hitRegion = userHidden
+      ? {
+          x: TOP_CX - 90,
+          y: 0,
+          width: 180,
+          height: hoverNudge || pullRevealDepth !== null ? 16 : 2,
+        }
+      : {
+          x: TOP_CX - targetW / 2 - targetE,
+          y: 0,
+          width: targetW + targetE * 2,
+          height: targetH + (variant === "expanded" ? 14 : 6),
+        };
 
     invoke("update_hit_region", {
       primary: hitRegion,
-      expanded: variant === "expanded",
+      expanded: !userHidden && variant === "expanded",
     }).catch(() => {});
 
     let rafId = 0;
@@ -303,8 +343,9 @@ export function useIslandSpring(
 
     const applyFrame = () => {
       const sp = springsRef.current;
-      const clipPath = buildEdgePath(edge, sp.w.val, sp.h.val, sp.e.val, sp.r.val, sp.p.val, false, 0);
-      const fillPath = buildEdgePath(edge, sp.w.val, sp.h.val, sp.e.val, sp.r.val, sp.p.val, true, 0);
+      const effH = Math.max(0, sp.h.val);
+      const clipPath = buildEdgePath(edge, sp.w.val, effH, sp.e.val, sp.r.val, sp.p.val, false, 0);
+      const fillPath = buildEdgePath(edge, sp.w.val, effH, sp.e.val, sp.r.val, sp.p.val, true, 0);
 
       if (fillPathRef.current) {
         fillPathRef.current.setAttribute("d", fillPath);
@@ -312,22 +353,23 @@ export function useIslandSpring(
       if (shadowPathRef.current) {
         shadowPathRef.current.setAttribute("d", clipPath);
         const pClamped = Math.max(0, Math.min(1, sp.p.val));
-        const shadowAlpha = 0.22 + pClamped * 0.18 + sp.b.val * 0.08;
-        const shadowBlur = 7 + pClamped * 9 + sp.b.val * 4;
-        const sx = edge === "left" ? 3 + pClamped * 6 : edge === "right" ? -(3 + pClamped * 6) : 0;
-        const sy = edge === "top" ? 3 + pClamped * 7 : 2 + pClamped * 4;
+        // Shadow only on expanded deck (zero drop shadow when collapsed/hidden for seamless obsidian hardware blend)
+        const shadowAlpha = pClamped * 0.36;
+        const shadowBlur = 8 + pClamped * 8;
+        const sx = edge === "left" ? pClamped * 6 : edge === "right" ? -(pClamped * 6) : 0;
+        const sy = edge === "top" ? pClamped * 8 : pClamped * 4;
         shadowPathRef.current.style.fillOpacity = shadowAlpha.toFixed(3);
         shadowPathRef.current.style.filter = `blur(${shadowBlur.toFixed(1)}px)`;
         shadowPathRef.current.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
-        shadowPathRef.current.style.opacity = "1";
+        shadowPathRef.current.style.opacity = pClamped > 0.02 ? "1" : "0";
       }
       if (clipDivRef.current) {
-        clipDivRef.current.style.clipPath = `path("${clipPath}")`;
+        clipDivRef.current.style.clipPath = clipPath ? `path("${clipPath}")` : "inset(100%)";
       }
       if (compactLayerRef.current) {
         const hideFactor = Math.max(sp.p.val, sp.b.val);
         const cOpacity =
-          variant === "expanded"
+          variant === "expanded" || userHidden
             ? Math.max(0, Math.min(1, 1 - hideFactor * 3.2))
             : Math.max(0, Math.min(1, 1 - Math.max(0, hideFactor - 0.18) * 2.2));
         const cScale = 1 - hideFactor * 0.06;
@@ -337,7 +379,7 @@ export function useIslandSpring(
         compactLayerRef.current.style.filter = cBlur > 0.05 ? `blur(${cBlur.toFixed(2)}px)` : "none";
       }
       if (expandedLayerRef.current) {
-        const growing = variant === "expanded";
+        const growing = !userHidden && variant === "expanded";
         // Match Navisle choreography: reveal around progress 0.45..0.55 on grow; crisp unblurred fast exit on shrink
         const eOpacity = growing
           ? Math.max(0, Math.min(1, (sp.p.val - 0.42) / 0.52))
@@ -362,22 +404,23 @@ export function useIslandSpring(
       lastTs = now;
 
       const sp = springsRef.current;
-      // Match Navisle shell spring feel: expand (period 0.36, damping 0.62) / contract (period 0.32, damping 0.76)
-      const k = variant === "expanded" ? 305 : 385;
-      const c = variant === "expanded" ? 21.6 : 29.8;
+      // Snappy direct follow when pulling back from hidden; smooth Navisle spring otherwise
+      const isLivePull = userHidden && pullRevealDepth !== null;
+      const k = isLivePull ? 560 : userHidden ? 360 : variant === "expanded" ? 305 : 385;
+      const c = isLivePull ? 44 : userHidden ? 32 : variant === "expanded" ? 21.6 : 29.8;
       const mW = stepSpring(sp.w, dt, k, c);
       const mH = stepSpring(sp.h, dt, k, c);
       const mE = stepSpring(sp.e, dt, k, c);
       const mR = stepSpring(sp.r, dt, k, c);
       const mP = stepSpring(sp.p, dt, k, c);
-      const mB = stepSpring(sp.b, dt, 260, 22);
+      const mB = stepSpring(sp.b, dt, userHidden ? 420 : 260, userHidden ? 34 : 22);
 
       applyFrame();
 
       if (mW || mH || mE || mR || mP || mB) {
         rafId = requestAnimationFrame(tick);
       } else {
-        setSettledExpanded(variant === "expanded");
+        setSettledExpanded(!userHidden && variant === "expanded");
       }
     };
 
@@ -385,7 +428,7 @@ export function useIslandSpring(
     rafId = requestAnimationFrame(tick);
 
     return () => cancelAnimationFrame(rafId);
-  }, [variant, hoverNudge, edge, isFlowing]);
+  }, [variant, hoverNudge, edge, isFlowing, userHidden, pullRevealDepth]);
 
   return {
     fillPathRef,

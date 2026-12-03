@@ -28,6 +28,25 @@
         "shadow": false,
         "focus": false,
         "visible": true
+      },
+      {
+        "label": "detach-stage",
+        "title": "MyIsland Stage",
+        "url": "index.html?window=detach",
+        "width": 1920,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {

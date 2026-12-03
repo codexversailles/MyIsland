@@ -1,3 +1,4 @@
+use crate::detach::{configure_detach_window, hide_detach_window, SharedDetachState};
 use crate::overlay::{configure_overlay_window, enumerate_monitors, SharedOverlayGeometry};
 use crate::storage::{now_unix_secs, InboxRecord, SharedStorage};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -52,6 +53,7 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), String> {
 pub fn setup_system_tray(
     app: &AppHandle,
     shared_geom: SharedOverlayGeometry,
+    shared_detach: SharedDetachState,
     storage: SharedStorage,
 ) -> Result<(), String> {
     let toggle_item = MenuItem::with_id(app, "toggle", "Open / Close Island", true, None::<&str>)
@@ -98,24 +100,37 @@ pub fn setup_system_tray(
         .cloned()
         .ok_or_else(|| "Missing default app icon".to_string())?;
 
+    let detach_for_click = shared_detach.clone();
+    let detach_for_menu = shared_detach;
+
     TrayIconBuilder::new()
         .icon(icon)
         .tooltip("MyIsland")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_tray_icon_event(|tray, event| {
+        .on_tray_icon_event(move |tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
             } = event
             {
-                let _ = tray.app_handle().emit("island://toggle-expand", ());
+                let is_detached = detach_for_click.lock().map(|d| d.active).unwrap_or(false);
+                if is_detached {
+                    let _ = tray.app_handle().emit_to("detach-stage", "detach://dismiss", ());
+                } else {
+                    let _ = tray.app_handle().emit("island://toggle-expand", ());
+                }
             }
         })
         .on_menu_event(move |app_handle, event| match event.id.as_ref() {
             "toggle" => {
-                let _ = app_handle.emit("island://toggle-expand", ());
+                let is_detached = detach_for_menu.lock().map(|d| d.active).unwrap_or(false);
+                if is_detached {
+                    let _ = app_handle.emit_to("detach-stage", "detach://dismiss", ());
+                } else {
+                    let _ = app_handle.emit("island://toggle-expand", ());
+                }
             }
             "test_notif" => {
                 let sample = InboxRecord {
@@ -141,7 +156,12 @@ pub fn setup_system_tray(
                         .map(|g| (g.monitor_index + 1) % monitors.len())
                         .unwrap_or(0);
                     if let Some(win) = app_handle.get_webview_window("island") {
+                        hide_detach_window(app_handle, &detach_for_menu);
+                        let _ = app_handle.emit_to("island", "island://detach-hidden", false);
                         let _ = configure_overlay_window(&win, &shared_geom, next_idx);
+                    }
+                    if let Some(dwin) = app_handle.get_webview_window("detach-stage") {
+                        let _ = configure_detach_window(&dwin, &shared_geom, &detach_for_menu);
                     }
                 }
             }

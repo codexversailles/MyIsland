@@ -57,6 +57,10 @@ export function App() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
+  const [detachHidden, setDetachHidden] = useState(false);
+  const [userHidden, setUserHidden] = useState(false);
+  const [compactRevealSeq, setCompactRevealSeq] = useState(0);
+  const wasDetachHiddenRef = useRef(false);
   const [swap, setSwap] = useState<WidgetSwapState>({
     active: 0,
     leaving: null,
@@ -131,7 +135,9 @@ export function App() {
 
   // Bootstrap initial snapshots & native Tauri event listeners
   useEffect(() => {
-    invoke<DockPosition>("get_dock_position").then(setDock).catch(() => {});
+    invoke<DockPosition>("get_dock_position")
+      .then((d) => setDock({ ...d, edge: "top", cornerBend: 0 }))
+      .catch(() => {});
     invoke<MediaSnapshot>("get_current_media").then(setMedia).catch(() => {});
     invoke<AntigravitySnapshot>("get_antigravity_state").then(setAgy).catch(() => {});
     invoke<GoogleAuthStatus>("get_google_auth").then(setGoogleAuth).catch(() => {});
@@ -143,9 +149,43 @@ export function App() {
         setFullscreenHidden(e.payload);
         if (e.payload) setIsExpanded(false);
       }),
-      listen("island://toggle-expand", () => setIsExpanded((v) => !v)),
+      listen<boolean>("island://detach-hidden", (e) => {
+        if (e.payload) {
+          wasDetachHiddenRef.current = true;
+          setDetachHidden(true);
+          setIsExpanded(false);
+          setIsHovered(false);
+          setFocus((p) => (p.noiseMenuOpen ? { ...p, noiseMenuOpen: false } : p));
+          invoke("set_keyboard_focus", { enabled: false }).catch(() => {});
+        } else {
+          if (wasDetachHiddenRef.current) {
+            wasDetachHiddenRef.current = false;
+            setCompactRevealSeq((n) => n + 1);
+          }
+          setDetachHidden(false);
+        }
+      }),
+      listen("island://resume-perimeter-drag", () => {
+        wasDetachHiddenRef.current = false;
+        setDetachHidden(false);
+        setIsExpanded(false);
+        setIsHovered(false);
+      }),
+      listen("island://toggle-expand", () => {
+        setUserHidden((wasHidden) => {
+          if (wasHidden) {
+            setCompactRevealSeq((n) => n + 1);
+            setIsExpanded(false);
+            return false;
+          }
+          setIsExpanded((v) => !v);
+          return false;
+        });
+      }),
       listen("island://close", () => setIsExpanded(false)),
-      listen<DockPosition>("island://dock", (e) => setDock(e.payload)),
+      listen<DockPosition>("island://dock", (e) =>
+        setDock({ ...e.payload, edge: "top", cornerBend: 0 })
+      ),
       listen<MediaSnapshot>("island://media", (e) => setMedia(e.payload)),
       listen<AntigravitySnapshot>("island://antigravity", (e) => setAgy(e.payload)),
       listen<GoogleAuthStatus>("island://google-auth", (e) => setGoogleAuth(e.payload)),
@@ -253,6 +293,7 @@ export function App() {
     showUnreadSummaryWhenIdle: showUnreadWhenIdle,
   });
 
+  const collapsedVariant = resolveShellVariant(false, compactKind);
   const variant = resolveShellVariant(isExpanded, compactKind);
 
   const handleToggleExpand = () => {
@@ -354,7 +395,10 @@ export function App() {
   }
 
   const compactContent = compactInner ? (
-    <div key={compactKind} className="compact-mist-enter">
+    <div
+      key={`${compactKind}-${compactRevealSeq}`}
+      className={`compact-mist-enter ${compactRevealSeq > 0 ? "is-return-reveal" : ""}`.trim()}
+    >
       {compactInner}
     </div>
   ) : null;
@@ -454,14 +498,36 @@ export function App() {
       <FocusNoisePopup state={focus} onChange={setFocus} />
     ) : null;
 
+  const handleHideIsland = useCallback(() => {
+    setIsExpanded(false);
+    setFocus((p) => (p.noiseMenuOpen ? { ...p, noiseMenuOpen: false } : p));
+    invoke("set_keyboard_focus", { enabled: false }).catch(() => {});
+    setUserHidden(true);
+  }, []);
+
+  const handleRestoreFromHidden = useCallback(() => {
+    setUserHidden(false);
+    setCompactRevealSeq((n) => n + 1);
+  }, []);
+
+  const handleCloseNoisePopup = useCallback(() => {
+    setFocus((p) => (p.noiseMenuOpen ? { ...p, noiseMenuOpen: false } : p));
+  }, []);
+
   return (
     <IslandStage
       dock={dock}
-      onDockChange={setDock}
+      onDockChange={(next) => setDock({ ...next, edge: "top", cornerBend: 0 })}
       variant={variant}
+      collapsedVariant={collapsedVariant}
       isExpanded={isExpanded}
       isHovered={isHovered}
       fullscreenHidden={false}
+      detachHidden={detachHidden}
+      userHidden={userHidden}
+      onHideIsland={handleHideIsland}
+      onRestoreFromHidden={handleRestoreFromHidden}
+      onCloseNoisePopup={handleCloseNoisePopup}
       activeWidget={activeWidget}
       onSelectWidget={selectWidget}
       onToggleExpand={handleToggleExpand}

@@ -179,9 +179,9 @@ pub fn apply_overlay_dock(
     monitor_index: usize,
     mut dock: DockPosition,
 ) -> Result<MonitorDescriptor, String> {
-    if !matches!(dock.edge.as_str(), "top" | "left" | "right") {
-        dock.edge = "top".into();
-    }
+    // Island is locked strictly to the top edge of the monitor
+    dock.edge = "top".into();
+    dock.corner_bend = 0;
     dock.offset_ratio = dock.offset_ratio.clamp(0, 1000);
 
     let monitors = enumerate_monitors();

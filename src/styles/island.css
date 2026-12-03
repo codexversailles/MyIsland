@@ -12,6 +12,12 @@
   opacity: 0;
 }
 
+/* Instant zero-fade visibility handoff while `detach-stage` owns the screen (no opacity change -> no 240ms fade!) */
+.island-stage.is-detach-hidden {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 .island-svg {
   position: absolute;
   inset: 0;
@@ -169,6 +175,23 @@
   animation: compact-mist-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+@keyframes compact-return-reveal {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+.compact-mist-enter.is-return-reveal {
+  animation: compact-return-reveal 0.38s cubic-bezier(0.16, 1, 0.3, 1) 0.03s both;
+}
+
 .island-layer.compact {
   left: 137px;
   top: 6px;
@@ -267,6 +290,47 @@
   transform-origin: 164px 0px;
   z-index: 3;
   pointer-events: none;
+}
+
+/* Borderless bottom pull-off lip in the lowest 16px section of the expanded island */
+.island-pull-handle {
+  position: absolute;
+  left: 28px;
+  right: 28px;
+  bottom: -16px;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.island-layer.expanded.is-interactive .island-pull-handle {
+  pointer-events: auto;
+}
+
+.island-pull-handle:active {
+  cursor: grabbing;
+}
+
+.island-pull-bar {
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), background-color 0.18s ease;
+}
+
+.island-pull-handle:hover .island-pull-bar,
+.island-pull-handle:focus-visible .island-pull-bar {
+  width: 52px;
+  background: rgba(255, 255, 255, 0.44);
 }
 
 /* Left-Edge Docked Layout (stage 460x280, anchored at x=0, cy=140) */
@@ -2335,4 +2399,107 @@
   font-size: 10px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+/* Hidden top-edge grab sensor (active only while hidden; pulls island smoothly back into screen) */
+.island-hidden-grab {
+  position: absolute;
+  left: 140px;
+  top: 0;
+  width: 180px;
+  height: 22px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: grab;
+  z-index: 6;
+}
+
+.island-hidden-grab:active {
+  cursor: grabbing;
+}
+
+.island-hidden-grab:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.35);
+  outline-offset: -2px;
+  border-radius: 0 0 8px 8px;
+}
+
+/* Right-click obsidian context menu */
+@keyframes ctx-menu-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.island-context-menu {
+  position: absolute;
+  width: 168px;
+  padding: 5px;
+  border-radius: 12px;
+  background: #0d0d0d;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: auto;
+  z-index: 20;
+  transform-origin: top center;
+  animation: ctx-menu-in 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.island-ctx-item {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(245, 245, 247, 0.9);
+  font-family: var(--island-font);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.island-ctx-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+.island-ctx-item:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.island-ctx-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.island-ctx-item.is-danger {
+  color: rgba(255, 130, 130, 0.9);
+}
+
+.island-ctx-item.is-danger:hover:not(:disabled) {
+  background: rgba(255, 92, 92, 0.13);
+  color: #ff9b9b;
+}
+
+.island-ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: rgba(255, 255, 255, 0.07);
 }

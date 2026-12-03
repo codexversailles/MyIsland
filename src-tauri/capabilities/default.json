@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the Dynamic Island overlay window",
-  "windows": ["island"],
+  "description": "Capability for the Dynamic Island overlay windows",
+  "windows": ["island", "detach-stage"],
   "permissions": [
     "core:default",
     "core:event:default",
